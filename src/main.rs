@@ -165,6 +165,9 @@ struct Atlas {
     paused: bool,
     interval: u64,
     sampled: Instant,
+    tick_gen: u64,
+    last_tick: Instant,
+    interval_open: bool,
     job: Option<(&'static str, Receiver<TaskResult>)>,
     pending_scan: bool,
     message: Option<(String, Instant)>,
@@ -300,17 +303,6 @@ impl Atlas {
             }
         })
         .detach();
-        cx.spawn_in(window, async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(180))
-                    .await;
-                if weak.update_in(cx, |this, w, cx| this.tick(w, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         let view = prefs.start_view;
         let tray = if headless { None } else { Tray::spawn() };
         let last_tray_ready = tray.as_ref().is_some_and(Tray::available);
@@ -370,6 +362,9 @@ impl Atlas {
             paused: false,
             interval,
             sampled: Instant::now(),
+            tick_gen: 0,
+            last_tick: Instant::now(),
+            interval_open: false,
             job: None,
             pending_scan: false,
             message: None,
@@ -385,6 +380,19 @@ impl Atlas {
         atlas.sample();
         atlas.prepare_start();
         atlas.sync_tray(window);
+        atlas.start_ticker(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.ensure_ticker(window, cx);
+            }
+        })
+        .detach();
+        cx.observe_window_visibility(window, |this, visibility, window, cx| {
+            if visibility.is_visible() {
+                this.ensure_ticker(window, cx);
+            }
+        })
+        .detach();
         if pinned {
             tray::topmost(window, true);
         }
@@ -440,6 +448,18 @@ fn main() {
                                 })
                             });
                         });
+                        // A pending platform timer can be lost across sleep;
+                        // install a fresh ticker as soon as Windows resumes.
+                        let wake_view = _entity.downgrade();
+                        let wake_handle = _handle;
+                        cx.on_system_wake(move |cx| {
+                            let _ = wake_handle.update(cx, |_, window, cx| {
+                                let _ = wake_view.update(cx, |atlas, cx| {
+                                    atlas.wake_from_sleep(window, cx);
+                                });
+                            });
+                        })
+                        .detach();
                     }
                     if check {
                         let ready = _handle

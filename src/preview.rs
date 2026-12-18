@@ -417,6 +417,57 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                     .unwrap()
             });
         }
+        // Footer interval quick picker: clicking "实时 · N 秒" opens a menu and
+        // choosing an option updates both the preference and the footer.
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.command(Cmd::ResetSettings, w, cx);
+                        a.command(
+                            Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),
+                            w,
+                            cx,
+                        );
+                        a.command(Cmd::Nav(View::Processes), w, cx);
+                        w.resize(size(px(1260.), px(802.)));
+                    });
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(400))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    click(w, cx, 249., 776.);
+                    assert!(entity.read(cx).interval_open, "interval picker open");
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    eprintln!("interval-picker.png {:?}", image.dimensions());
+                    image.save(dir.join("interval-picker.png")).unwrap();
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    click(w, cx, 250., 661.);
+                    let app = entity.read(cx);
+                    assert_eq!(app.prefs.interval, 5, "interval option applied");
+                    assert!(!app.interval_open, "interval picker closed");
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    eprintln!("interval-5s.png {:?}", image.dimensions());
+                    image.save(dir.join("interval-5s.png")).unwrap();
+                })
+                .unwrap();
+        });
         cx.update(|cx| {
             cx.quit();
         });

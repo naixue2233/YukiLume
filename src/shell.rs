@@ -1,6 +1,10 @@
 use super::*;
 use crate::accent;
 use crate::prefs::RibbonMode;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    popover::Popover,
+};
 use Cmd::*;
 
 #[derive(Clone, Copy)]
@@ -442,10 +446,78 @@ impl Atlas {
             "定时清理".into()
         }
     }
+    fn interval_picker(&self, p: Palette, cx: &mut Context<Self>) -> Popover {
+        let entity = cx.entity();
+        let current = self.interval;
+        let mut options = column().gap(px(2.)).w_full();
+        for seconds in prefs::INTERVALS {
+            let selected = seconds == current;
+            options = options.child(
+                row()
+                    .id(("interval-option", seconds as usize))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .gap(px(10.))
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(p.selected))
+                    .hover(move |s| s.bg(p.hover))
+                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |atlas, _, w, cx| {
+                        atlas.interval_open = false;
+                        atlas.command(Cmd::Set(prefs::Change::Interval(seconds)), w, cx);
+                        cx.notify();
+                    }))
+                    .child(text(format!("{seconds} 秒"), 13., p.ink))
+                    .when(selected, |d| {
+                        d.child(icon("\u{e73e}", 11.).text_color(p.accent))
+                    }),
+            );
+        }
+        Popover::new("interval-picker")
+            .open(self.interval_open)
+            .anchor(Anchor::BottomLeft)
+            .offset(px(10.))
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                entity.update(cx, |atlas, cx| {
+                    if atlas.interval_open != open {
+                        atlas.interval_open = open;
+                        cx.notify();
+                    }
+                });
+            })
+            .trigger(
+                Button::new("interval-trigger")
+                    .ghost()
+                    .compact()
+                    .label(format!("实时 · {} 秒", self.interval))
+                    .tooltip("选择实时采样间隔"),
+            )
+            .child(
+                column()
+                    .w(px(156.))
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pt(px(2.))
+                            .child(text("实时采样间隔", 11., p.muted)),
+                    )
+                    .child(options),
+            )
+    }
     pub(super) fn footer(&self, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let offline = self.live.is_some();
         let heavy = self.view.files() || self.view.physical();
+        let live_interval = !offline && !self.paused && !heavy;
         let at = if self.view.files() {
             self.snap.files.as_ref().map(|s| s.at)
         } else if self.view.physical() {
@@ -477,7 +549,12 @@ impl Atlas {
                         p.good
                     }),
             )
-            .child(text(status, 12., p.muted));
+            .when(live_interval, |footer| {
+                footer.child(self.interval_picker(p, cx))
+            })
+            .when(!live_interval, |footer| {
+                footer.child(text(status, 12., p.muted))
+            });
         if let Some(at) = at {
             footer = footer.child(text(local_time(at, offline), 12., p.muted));
         }

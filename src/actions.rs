@@ -3,8 +3,77 @@ use crate::accent;
 use std::sync::mpsc::TryRecvError;
 
 const TRAY_LOST_GRACE: Duration = Duration::from_secs(10);
+/// Two independent clocks drive the UI tick. One is enough in normal use; the
+/// second keeps sampling alive if a single timer future is ever lost (for
+/// example across a sleep/resume cycle), and both are replaced on recovery.
+const TICK_DELAYS_MS: [u64; 2] = [180, 420];
 
 impl Atlas {
+    /// Start a fresh pair of tickers. Any older pair notices the changed
+    /// generation on its next wake and exits quietly.
+    pub(super) fn start_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tick_gen = self.tick_gen.wrapping_add(1);
+        let generation = self.tick_gen;
+        for delay in TICK_DELAYS_MS {
+            cx.spawn_in(window, async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay))
+                        .await;
+                    loop {
+                        let result = weak.update_in(cx, |this, w, cx| {
+                            if this.tick_gen != generation {
+                                return false;
+                            }
+                            this.tick(w, cx);
+                            true
+                        });
+                        match result {
+                            Ok(true) => break,
+                            Ok(false) => return,
+                            Err(_) => {
+                                // A temporarily unavailable window or an app
+                                // borrow must not kill the clock for good.
+                                // Retry until the view is actually released.
+                                if weak.upgrade().is_none() {
+                                    return;
+                                }
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(250))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Heal a stalled ticker when the window becomes active/visible again.
+    pub(super) fn ensure_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_tick.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.start_ticker(window, cx);
+        if self.live.is_none() && !self.paused {
+            self.sample();
+        }
+        self.sync_tray(window);
+        cx.notify();
+    }
+
+    /// The system timer wheel can lose its pending wake across sleep. Always
+    /// install a fresh ticker and take a sample as soon as Windows resumes.
+    pub(super) fn wake_from_sleep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_ticker(window, cx);
+        if self.live.is_none() && !self.paused {
+            self.sample();
+        }
+        self.sync_tray(window);
+        cx.notify();
+    }
+
     pub(super) fn note(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
     }
@@ -58,6 +127,7 @@ impl Atlas {
         w.activate_window();
         self.hidden = false;
         self.tray_lost = None;
+        self.ensure_ticker(w, cx);
         if self.live.is_none()
             && !self.paused
             && self.sampled.elapsed() >= Duration::from_secs(self.interval)
@@ -74,6 +144,7 @@ impl Atlas {
             return;
         }
         self.panel = None;
+        self.interval_open = false;
         self.hidden = true;
         self.tray_lost = None;
         tray::visible(w, false);
@@ -267,6 +338,7 @@ impl Atlas {
         });
     }
     fn navigate(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
+        self.interval_open = false;
         self.view = view;
         self.sort = view.sort();
         self.selection = None;
@@ -424,6 +496,7 @@ impl Atlas {
         }
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.last_tick = Instant::now();
         let commands = self.tray.as_ref().map(Tray::take).unwrap_or_default();
         for action in commands {
             match action {
