@@ -118,6 +118,6 @@ Remove-Item Env:ATLAS_PREVIEW
 
 </details>
 
-## 设计参考
+## 设计参考与致谢
 
 内存分析视图参考 [RAMMap](https://learn.microsoft.com/en-us/sysinternals/downloads/rammap)，清理选项参考 [Mem Reduct](https://github.com/henrypp/memreduct)。界面借鉴 [Argus](https://github.com/Ray-lea/Argus) 的布局，使用 [GPUI Kit](https://gpui-kit.com) 绘制表格和图表，通过 Windows API 获取内存数据并管理系统托盘。
