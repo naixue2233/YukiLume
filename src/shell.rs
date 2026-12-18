@@ -82,15 +82,15 @@ pub(super) fn spacer() -> Div {
 pub(super) fn icon(s: &'static str, n: f32) -> Div {
     div()
         .font_family(super::icons::family())
-        .text_size(px(n))
-        .line_height(px(n + 4.))
+        .text_size(model::font_px(n))
+        .line_height(model::font_px(n + 4.))
         .flex_none()
         .child(s)
 }
 pub(super) fn text(t: impl Into<SharedString>, size: f32, c: Rgba) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(size + 6.))
+        .text_size(model::font_px(size))
+        .line_height(model::font_px(size + 6.))
         .text_color(c)
         .whitespace_nowrap()
         .child(t.into())
@@ -138,7 +138,7 @@ impl Atlas {
             .when(active, |d| d.bg(p.selected).text_color(p.accent))
             .when(!glyph.is_empty(), |d| d.child(icon(glyph, 15.)))
             .when(!label.is_empty(), |d| {
-                d.child(div().text_size(px(13.5)).whitespace_nowrap().child(label))
+                d.child(div().text_size(model::font_px(13.5)).whitespace_nowrap().child(label))
             })
             .when(!hint.is_empty(), |d| {
                 d.tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
@@ -879,7 +879,7 @@ impl Render for Atlas {
                 }
             }))
             .font_family(font)
-            .text_size(px(14.))
+            .text_size(model::font_px(14.))
             .text_color(p.ink)
             .bg(Rgba { a: 0.91, ..p.body })
             .child(self.titlebar(mini, s, cx));

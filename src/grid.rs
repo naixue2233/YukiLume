@@ -3,7 +3,7 @@
 //! icon font so drawing the table never touches a process's executable.
 use super::Atlas;
 use crate::accent;
-use crate::model::{Cell, View, number};
+use crate::model::{Cell, View, font_px, font_scale, number};
 use gpui_kit::{
     component::{
         scroll::{Scrollbar, ScrollbarMode},
@@ -65,7 +65,7 @@ fn symbol(code: &'static str, color: Rgba, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .font_family(crate::icons::family())
-        .text_size(px(size))
+        .text_size(font_px(size))
         .text_color(color)
         .child(code)
 }
@@ -105,6 +105,12 @@ fn badge(name: &str, view: View, colors: Colors) -> Div {
 }
 
 fn width(view: View, name: &str, preferred: f32) -> f32 {
+    let scale = font_scale();
+    let base = width_at_100(view, name, preferred);
+    base * scale
+}
+
+fn width_at_100(view: View, name: &str, preferred: f32) -> f32 {
     if view != View::Processes {
         return preferred;
     }
@@ -148,7 +154,7 @@ impl Atlas {
             .bg(colors.header)
             .border_b_1()
             .border_color(colors.border)
-            .text_size(px(13.))
+            .text_size(font_px(13.))
             .text_color(colors.muted);
         let mut table_width = 0.;
         for (i, &(name, w)) in self.data.headers.iter().enumerate() {
@@ -231,7 +237,7 @@ impl Atlas {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(14.))
+                        .text_size(font_px(14.))
                         .text_color(colors.muted)
                         .child(if self.data.rows.is_empty() {
                             "暂无记录"
@@ -277,7 +283,7 @@ impl Atlas {
             .flex()
             .w_full()
             .h(px(ROW))
-            .text_size(px(13.5))
+            .text_size(font_px(13.5))
             .text_color(colors.ink)
             .when(selected, |d| d.bg(colors.selection))
             .when(!selected, |d| d.hover(move |s| s.bg(colors.hover)))

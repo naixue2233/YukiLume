@@ -1,7 +1,7 @@
 //! GPUI chart primitives. Plot x coordinates use sample timestamps, not frame counts.
 use crate::{
     accent,
-    model::{fraction, size as bytes},
+    model::{fraction, font_px, size as bytes},
     snapshot::{Snapshot, metrics},
 };
 use gpui_kit::*;
@@ -49,8 +49,8 @@ impl Colors {
 
 fn label(txt: impl Into<SharedString>, color: Rgba, font_size: f32) -> Div {
     div()
-        .text_size(px(font_size))
-        .line_height(px(font_size + 5.))
+        .text_size(font_px(font_size))
+        .line_height(font_px(font_size + 5.))
         .text_color(color)
         .whitespace_nowrap()
         .child(txt.into())

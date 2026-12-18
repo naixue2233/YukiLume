@@ -63,6 +63,7 @@ impl Link {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Theme(ThemePref),
+    FontScale(FontScale),
     AccentMode(AccentMode),
     AccentColor(u32),
     Font(usize),
@@ -94,6 +95,51 @@ impl ThemePref {
         (Self::Light, "浅色"),
         (Self::Dark, "深色"),
     ];
+}
+
+/// Relative UI font/icon size. Layout spacing is mostly fixed logical pixels,
+/// while text, icons, line heights and rem-based kit controls follow this
+/// percentage (the same mechanism as Windows display scaling, but local to
+/// the app's typography).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontScale {
+    Small,
+    #[default]
+    Default,
+    Large,
+    ExtraLarge,
+}
+
+impl FontScale {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Small, "小"),
+        (Self::Default, "标准"),
+        (Self::Large, "大"),
+        (Self::ExtraLarge, "特大"),
+    ];
+    pub const CHOICES: [(Self, &'static str); 4] = [
+        (Self::Small, "小 90%"),
+        (Self::Default, "标准 100%"),
+        (Self::Large, "大 110%"),
+        (Self::ExtraLarge, "特大 125%"),
+    ];
+
+    pub fn percent(self) -> u16 {
+        match self {
+            Self::Small => 90,
+            Self::Default => 100,
+            Self::Large => 110,
+            Self::ExtraLarge => 125,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        Self::ALL
+            .into_iter()
+            .find_map(|(scale, label)| (scale == self).then_some(label))
+            .unwrap_or("标准")
+    }
 }
 
 /// Where the theme's accent color comes from.
@@ -196,6 +242,7 @@ impl Hotkey {
 #[serde(default)]
 pub struct Prefs {
     pub theme: ThemePref,
+    pub font_scale: FontScale,
     pub font: Option<String>,
     pub ribbon: RibbonMode,
     pub units: UnitStyle,
@@ -252,6 +299,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             theme: ThemePref::System,
+            font_scale: FontScale::Default,
             font: None,
             ribbon: RibbonMode::Auto,
             units: UnitStyle::Iec,
@@ -689,6 +737,7 @@ mod tests {
         assert_eq!(defaults.close_behavior(), CloseBehavior::Ask);
         assert_eq!(defaults.accent_mode, AccentMode::System);
         assert_eq!(defaults.accent_color, accent::DEFAULT_HEX);
+        assert_eq!(defaults.font_scale, FontScale::Default);
         assert_eq!(defaults.start_view, View::Processes);
         assert_eq!(defaults.hotkey, Hotkey::Off);
 
@@ -713,6 +762,7 @@ mod tests {
         assert_eq!(loaded.close_behavior(), CloseBehavior::Ask);
         assert_eq!(loaded.accent_mode, AccentMode::System);
         assert_eq!(loaded.accent_color, accent::DEFAULT_HEX);
+        assert_eq!(loaded.font_scale, FontScale::Default);
         assert_eq!(loaded.start_view, View::Processes);
         let _ = fs::remove_dir_all(dir);
     }
@@ -760,6 +810,26 @@ mod tests {
         assert_eq!(prefs.accent_color, accent::DEFAULT_HEX);
         prefs.accent_mode = AccentMode::System;
         assert_eq!(prefs.accent_base(), accent::system());
+    }
+
+    #[test]
+    fn font_scale_persists_and_has_choices() {
+        assert_eq!(FontScale::default(), FontScale::Default);
+        assert_eq!(FontScale::Small.percent(), 90);
+        assert_eq!(FontScale::Default.percent(), 100);
+        assert_eq!(FontScale::Large.percent(), 110);
+        assert_eq!(FontScale::ExtraLarge.percent(), 125);
+        assert_eq!(FontScale::ExtraLarge.label(), "特大");
+        assert_eq!(FontScale::CHOICES.len(), 4);
+
+        let mut prefs = Prefs::default();
+        prefs.font_scale = FontScale::ExtraLarge;
+        let dir = temp_dir();
+        let path = dir.join("settings.json");
+        save_to(&path, &prefs).unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.font_scale, FontScale::ExtraLarge);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

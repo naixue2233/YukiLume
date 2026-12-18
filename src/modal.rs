@@ -119,15 +119,15 @@ impl Atlas {
         };
         body = body.child(
             div()
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .text_size(model::font_px(13.))
+                .line_height(model::font_px(20.))
                 .text_color(p.muted)
                 .child(desc),
         );
         if !self.admin {
             body = body.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(model::font_px(13.))
                     .text_color(p.warn)
                     .child("当前为标准权限，Windows 可能拒绝清理。"),
             );
@@ -152,7 +152,7 @@ impl Atlas {
         let mut body = column()
             .gap(px(12.))
             .flex_none()
-            .child(div().text_color(p.warn).line_height(px(22.)).child(msg));
+            .child(div().text_color(p.warn).line_height(model::font_px(22.)).child(msg));
         for (i, action) in CleanOp::ALL.iter().enumerate() {
             if self.choices[i] {
                 body = body.child(
@@ -162,8 +162,8 @@ impl Atlas {
                         .child(bold(action.label(), 14., p.ink))
                         .child(
                             div()
-                                .line_height(px(21.))
-                                .text_size(px(13.))
+                                .line_height(model::font_px(21.))
+                                .text_size(model::font_px(13.))
                                 .text_color(p.muted)
                                 .child(action.warning()),
                         ),
@@ -223,7 +223,7 @@ impl Atlas {
                         .min_w_0()
                         .truncate()
                         .font_family(name.clone())
-                        .text_size(px(13.5))
+                        .text_size(model::font_px(13.5))
                         .text_color(if selected { p.accent } else { p.ink })
                         .child(label),
                 )
@@ -280,29 +280,29 @@ impl Atlas {
             .flex_none()
             .child(
                 div()
-                    .text_size(px(13.5))
-                    .line_height(px(21.))
+                    .text_size(model::font_px(13.5))
+                    .line_height(model::font_px(21.))
                     .text_color(p.ink)
                     .child("关闭窗口后要收起到托盘，还是直接退出？"),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
+                    .text_size(model::font_px(12.5))
+                    .line_height(model::font_px(19.))
                     .text_color(p.muted)
                     .child("收起到托盘：继续在通知区域运行，采样与定时清理不中断。"),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
+                    .text_size(model::font_px(12.5))
+                    .line_height(model::font_px(19.))
                     .text_color(p.muted)
                     .child("直接退出：停止采样与定时清理并退出程序。"),
             )
             .child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(model::font_px(12.))
+                    .line_height(model::font_px(18.))
                     .text_color(p.muted)
                     .child("勾选后，下次关闭会直接执行本次选择，不再弹出此提示；可在「设置 → 启动与后台 → 关闭窗口时」改回「每次询问」。"),
             )
@@ -329,8 +329,8 @@ impl Atlas {
                 "详细信息",
                 column().flex_none().child(
                     div()
-                        .text_size(px(14.))
-                        .line_height(px(24.))
+                        .text_size(model::font_px(14.))
+                        .line_height(model::font_px(24.))
                         .child(self.report.clone()),
                 ),
             ),

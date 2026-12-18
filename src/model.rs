@@ -10,9 +10,27 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering as AtomicOrdering},
+        atomic::{AtomicU8, AtomicU16, Ordering as AtomicOrdering},
     },
 };
+
+/// UI font/icon scale in percent, set from the saved `font_scale` preference.
+static FONT_SCALE: AtomicU16 = AtomicU16::new(100);
+
+pub fn set_font_scale(percent: u16) {
+    FONT_SCALE.store(percent.clamp(85, 150), AtomicOrdering::Relaxed);
+}
+
+pub fn font_scale() -> f32 {
+    FONT_SCALE.load(AtomicOrdering::Relaxed) as f32 / 100.0
+}
+
+/// Scale a typographic/icon size (px at 100%). Layout widths, padding, and
+/// table row heights stay in fixed logical pixels so the window does not jump
+/// around when the font size changes.
+pub fn font_px(size: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(size * font_scale())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

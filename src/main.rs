@@ -168,6 +168,7 @@ struct Atlas {
     tick_gen: u64,
     last_tick: Instant,
     interval_open: bool,
+    dpi_scale: f32,
     job: Option<(&'static str, Receiver<TaskResult>)>,
     pending_scan: bool,
     message: Option<(String, Instant)>,
@@ -210,6 +211,8 @@ impl Atlas {
         };
         let installed_fonts = cx.text_system().all_font_names();
         let fonts = prefs::font_choices(&installed_fonts);
+        model::set_font_scale(prefs.font_scale.percent());
+        window.set_rem_size(px(16. * model::font_scale()));
         accent::set_base(prefs.accent_base());
         shell::theme(dark, prefs::resolve_font(&prefs, &fonts), cx);
         model::set_unit_style(prefs.units);
@@ -365,6 +368,7 @@ impl Atlas {
             tick_gen: 0,
             last_tick: Instant::now(),
             interval_open: false,
+            dpi_scale: window.scale_factor(),
             job: None,
             pending_scan: false,
             message: None,
@@ -393,6 +397,10 @@ impl Atlas {
             }
         })
         .detach();
+        cx.observe_window_bounds(window, |this, window, _| {
+            this.dpi_scale = window.scale_factor();
+        })
+        .detach();
         if pinned {
             tray::topmost(window, true);
         }
@@ -400,6 +408,14 @@ impl Atlas {
     }
 }
 fn main() {
+    // Per-Monitor V2 DPI awareness: Windows display scaling (125%, 150%, ...)
+    // scales the GPUI window natively and keeps text/icons sharp. GPUI handles
+    // WM_DPICHANGED so moving between monitors with different scales rescales.
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {

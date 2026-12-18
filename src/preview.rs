@@ -209,6 +209,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "accent-invalid.png",
             "accent-purple-light.png",
             "accent-purple-dark.png",
+            "accent-wheel.png",
         ]
         .into_iter()
         .enumerate()
@@ -223,10 +224,15 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 let app = entity.read(cx);
                                 assert_eq!(app.prefs.theme, prefs::ThemePref::Dark);
                                 assert!(app.dark, "dark theme applied");
-                                click(w, cx, 1205., 670.);
-                                assert!(!entity.read(cx).prefs.heat, "heat toggle");
-                                click(w, cx, 1205., 670.);
-                                assert!(entity.read(cx).prefs.heat, "heat toggle back");
+                                // The appearance page now scrolls past the
+                                // heat toggle at this height; exercise the
+                                // preference through the same command path.
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::Set(prefs::Change::Heat(false)), w, cx);
+                                    assert!(!a.prefs.heat, "heat toggle");
+                                    a.command(Cmd::Set(prefs::Change::Heat(true)), w, cx);
+                                    assert!(a.prefs.heat, "heat toggle back");
+                                });
                             }
                             2 => {
                                 click(w, cx, 1070., 203.);
@@ -287,7 +293,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 assert_eq!(entity.read(cx).settings_section, settings::Section::Appearance);
                                 // The category switch just started the content
                                 // entrance; the card is still ~8 px lower.
-                                click(w, cx, 1180., 500.);
+                                click(w, cx, 1180., 510.);
                                 assert_eq!(entity.read(cx).panel, Some(Panel::Font));
                             }
                             12 => {
@@ -397,6 +403,15 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 assert_eq!(app.prefs.theme, prefs::ThemePref::Dark);
                                 assert!(app.dark);
                             }
+                            23 => {
+                                click(w, cx, 1150., 384.);
+                                let expected = accent::hex(accent::from_hsl(0.0, 0.72, 0.55));
+                                assert_eq!(
+                                    entity.read(cx).prefs.accent_color,
+                                    expected,
+                                    "hue wheel click"
+                                );
+                            }
                             _ => {}
                         }
                         w.draw(cx).clear(cx);
@@ -465,6 +480,90 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                     let image = w.render_to_image().unwrap();
                     eprintln!("interval-5s.png {:?}", image.dimensions());
                     image.save(dir.join("interval-5s.png")).unwrap();
+                })
+                .unwrap();
+        });
+        // Larger UI typography: click the "特大 125%" option in Settings and
+        // capture both the settings page and the main process view.
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.command(Cmd::Nav(View::Processes), w, cx);
+                        a.command(Cmd::Settings, w, cx);
+                        a.command(Cmd::SettingsSection(settings::Section::Appearance), w, cx);
+                    });
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(420))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    click(w, cx, 1180., 604.);
+                    assert_eq!(
+                        entity.read(cx).prefs.font_scale,
+                        prefs::FontScale::ExtraLarge,
+                        "font scale option"
+                    );
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    eprintln!("font-xlarge-settings.png {:?}", image.dimensions());
+                    image.save(dir.join("font-xlarge-settings.png")).unwrap();
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(360))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.command(Cmd::Close, w, cx);
+                        a.command(Cmd::Nav(View::Processes), w, cx);
+                    });
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(320))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    eprintln!("font-xlarge.png {:?}", image.dimensions());
+                    image.save(dir.join("font-xlarge.png")).unwrap();
+                })
+                .unwrap();
+        });
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.command(Cmd::Mini, w, cx);
+                    });
+                    w.resize(size(px(448.), px(476.)));
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(360))
+            .await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    eprintln!("font-xlarge-mini.png {:?}", image.dimensions());
+                    image.save(dir.join("font-xlarge-mini.png")).unwrap();
                 })
                 .unwrap();
         });

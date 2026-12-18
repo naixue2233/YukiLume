@@ -10,7 +10,7 @@ use crate::accent;
 use crate::motion;
 use crate::model::UnitStyle;
 use crate::prefs::{
-    self, AccentMode, Change, CloseBehavior, Hotkey, Link, Prefs, RibbonMode, ThemePref,
+    self, AccentMode, Change, CloseBehavior, FontScale, Hotkey, Link, Prefs, RibbonMode, ThemePref,
     UNIT_CHOICES,
 };
 use crate::shell::{Palette, bold, colors, column, icon, row, spacer, text};
@@ -189,6 +189,8 @@ impl Atlas {
     pub(super) fn apply_live(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.system_dark = system_dark(w.appearance());
         self.dark = self.resolved_dark(w.appearance());
+        model::set_font_scale(self.prefs.font_scale.percent());
+        w.set_rem_size(px(16. * model::font_scale()));
         accent::set_base(self.prefs.accent_base());
         shell::theme(
             self.dark,
@@ -231,6 +233,13 @@ impl Atlas {
                 self.prefs.theme = theme;
                 self.apply_live(w, cx);
                 self.save_prefs(cx);
+            }
+            Change::FontScale(scale) => {
+                self.prefs.font_scale = scale;
+                model::set_font_scale(scale.percent());
+                w.set_rem_size(px(16. * model::font_scale()));
+                self.save_prefs(cx);
+                cx.notify();
             }
             Change::AccentMode(mode) => {
                 self.prefs.accent_mode = mode;
@@ -417,6 +426,11 @@ impl Atlas {
             }
             AccentMode::Custom => format!("自定义（{}）", self.prefs.accent_color),
         };
+        let font_scale = format!(
+            "{}（{}%）",
+            self.prefs.font_scale.label(),
+            self.prefs.font_scale.percent()
+        );
         let tray = if self.tray_ready() {
             "已连接"
         } else if self.tray.as_ref().is_some_and(Tray::is_alive) {
@@ -437,13 +451,15 @@ impl Atlas {
         };
         let hotkey = self.hotkey_summary().0;
         format!(
-            "RAM Atlas {}\n权限：{}\n配置：{}\n主题：{}\n主题颜色：{}\n界面字体：{}\n采样：前台 {} 秒 / 后台 {} 秒\n字节单位：{}\n启动页面：{}\n关闭窗口：{}\n托盘：{}\n全局快捷键：{}\n定时清理：{}\n样本：{}，进程 {} 个，已用 {} / {}，可用 {}\n",
+            "RAM Atlas {}\n权限：{}\n配置：{}\n主题：{}\n主题颜色：{}\n界面字体：{}\n界面字号：{}\n显示缩放：{}%\n采样：前台 {} 秒 / 后台 {} 秒\n字节单位：{}\n启动页面：{}\n关闭窗口：{}\n托盘：{}\n全局快捷键：{}\n定时清理：{}\n样本：{}，进程 {} 个，已用 {} / {}，可用 {}\n",
             env!("CARGO_PKG_VERSION"),
             if self.admin { "管理员" } else { "标准权限" },
             prefs::config_path().display(),
             theme,
             theme_color,
             prefs::resolve_font(&self.prefs, &self.fonts),
+            font_scale,
+            (self.dpi_scale * 100.).round() as u32,
             self.prefs.interval,
             self.prefs.background_interval,
             unit_label(self.prefs.units),
@@ -466,8 +482,8 @@ impl Atlas {
 
     fn setting_desc(&self, p: Palette, content: impl IntoElement) -> Div {
         div()
-            .text_size(px(12.5))
-            .line_height(px(19.))
+            .text_size(model::font_px(12.5))
+            .line_height(model::font_px(19.))
             .text_color(p.muted)
             .child(content)
     }
@@ -574,7 +590,7 @@ impl Atlas {
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
-            .child(div().text_size(px(13.)).whitespace_nowrap().child(label))
+            .child(div().text_size(model::font_px(13.)).whitespace_nowrap().child(label))
     }
 
     pub(super) fn setting_choices(
@@ -666,7 +682,7 @@ impl Atlas {
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
-            .child(div().text_size(px(12.5)).whitespace_nowrap().child(label))
+            .child(div().text_size(model::font_px(12.5)).whitespace_nowrap().child(label))
     }
 
     fn setting_toggle(
@@ -737,6 +753,69 @@ impl Atlas {
             .tooltip(move |w, cx| Tooltip::new(accent::hex(value)).build(w, cx))
     }
 
+    fn hue_wheel(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        const SIZE: f32 = 140.;
+        const DOT: f32 = 16.;
+        const RING: f32 = 54.;
+        let center = SIZE / 2.;
+        let selected = accent::parse_hex(&self.prefs.accent_color);
+        let current = selected.unwrap_or(accent::DEFAULT_CUSTOM);
+        let mut wheel = div().relative().size(px(SIZE)).flex_none();
+        for index in 0..24u32 {
+            let hue = index as f32 / 24.;
+            let value = accent::from_hsl(hue, 0.72, 0.55);
+            let theta = hue * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let x = center + RING * theta.cos() - DOT / 2.;
+            let y = center + RING * theta.sin() - DOT / 2.;
+            let is_selected = selected == Some(value);
+            wheel = wheel.child(
+                div()
+                    .id(("hue-wheel", index as usize))
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .size(px(DOT))
+                    .rounded_full()
+                    .bg(rgb(value))
+                    .border_2()
+                    .border_color(if is_selected { p.ink } else { p.card })
+                    .cursor_pointer()
+                    .hover(move |s| s.opacity(0.82))
+                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        a.command(Cmd::Set(Change::AccentColor(value)), w, cx)
+                    }))
+                    .tooltip(move |w, cx| Tooltip::new(accent::hex(value)).build(w, cx)),
+            );
+        }
+        wheel = wheel.child(
+            div()
+                .absolute()
+                .left(px(center - 25.))
+                .top(px(center - 25.))
+                .size(px(50.))
+                .rounded_full()
+                .bg(rgb(current))
+                .border_2()
+                .border_color(p.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected.is_some(), |d| {
+                    d.child(icon("\u{e73e}", 14.).text_color(rgb(accent::contrast_ink(current))))
+                }),
+        );
+        column()
+            .items_center()
+            .gap(px(4.))
+            .flex_none()
+            .child(wheel)
+            .child(text("色轮 · 点击色相", 11., p.muted))
+    }
+
     fn confirm_row(
         &self,
         p: Palette,
@@ -750,8 +829,8 @@ impl Atlas {
             .w_full()
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
+                    .text_size(model::font_px(12.5))
+                    .line_height(model::font_px(19.))
                     .text_color(p.warn)
                     .child(message),
             )
@@ -798,8 +877,8 @@ impl Atlas {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
-                            .line_height(px(19.))
+                            .text_size(model::font_px(12.5))
+                            .line_height(model::font_px(19.))
                             .text_color(p.muted)
                             .child(desc),
                     ),
@@ -828,8 +907,8 @@ impl Atlas {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
-                            .line_height(px(19.))
+                            .text_size(model::font_px(12.5))
+                            .line_height(model::font_px(19.))
                             .text_color(p.muted)
                             .child(*item),
                     ),
@@ -865,9 +944,9 @@ impl Atlas {
             ));
         }
 
-        if self
-            .setting_matches("主题颜色 强调色 主题色 颜色 自定义 跟随系统 accent color theme")
-        {
+        if self.setting_matches(
+            "主题颜色 强调色 主题色 颜色 自定义 跟随系统 色轮 色相 取色 color wheel theme",
+        ) {
             let mode = self.prefs.accent_mode;
             let options = AccentMode::ALL.map(|(value, label)| {
                 (
@@ -902,14 +981,15 @@ impl Atlas {
                         cx,
                     ));
                 }
-                body = body.child(
+                let mut controls = column().gap(px(10.)).flex_1().min_w_0();
+                controls = controls.child(
                     row()
                         .gap(px(10.))
                         .items_center()
                         .child(text("预设", 12.5, p.muted))
                         .child(swatches),
                 );
-                body = body.child(
+                controls = controls.child(
                     row()
                         .gap(px(8.))
                         .items_center()
@@ -930,21 +1010,33 @@ impl Atlas {
                         )),
                 );
                 if let Some(error) = &self.accent_error {
-                    body = body.child(
+                    controls = controls.child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .text_size(model::font_px(12.))
+                            .line_height(model::font_px(18.))
                             .text_color(p.warn)
                             .child(error.clone()),
                     );
                 }
-                body = body.child(
+                controls = controls.child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(model::font_px(12.))
+                        .line_height(model::font_px(18.))
                         .text_color(p.muted)
                         .child("输入 #RRGGBB 或 3 位 / 6 位十六进制颜色，例如 #4F8EF7；按 Enter 或点「应用」生效。"),
                 );
+                let wheel = self.hue_wheel(p, cx);
+                if stacked {
+                    body = body.child(column().gap(px(10.)).child(controls).child(wheel));
+                } else {
+                    body = body.child(
+                        row()
+                            .gap(px(16.))
+                            .items_start()
+                            .child(controls)
+                            .child(wheel),
+                    );
+                }
             } else {
                 body = body.child(
                     row()
@@ -981,15 +1073,15 @@ impl Atlas {
             );
             body = body.child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(model::font_px(12.))
+                    .line_height(model::font_px(18.))
                     .text_color(p.muted)
                     .child("浅色与深色主题会按可读性微调所选颜色的明度，应用效果显示实际使用的强调色。"),
             );
             cards.push(self.setting_card_body(
                 p,
                 "主题颜色",
-                self.setting_desc(p, "强调色用于选中标记、按钮、图表高亮与进程热力着色。跟随系统会读取 Windows 强调色，自定义可选择预设或输入任意颜色。"),
+                self.setting_desc(p, "强调色用于选中标记、按钮、图表高亮与进程热力着色。跟随系统会读取 Windows 强调色；自定义可使用色轮、预设或输入任意颜色。"),
                 body,
             ));
         }
@@ -1008,14 +1100,34 @@ impl Atlas {
                 format!("当前使用默认字体：{family}。可选用本机已安装的字体。")
             };
             let desc = div()
-                .text_size(px(12.5))
-                .line_height(px(19.))
+                .text_size(model::font_px(12.5))
+                .line_height(model::font_px(19.))
                 .text_color(if missing { p.warn } else { p.muted })
                 .child(desc);
             let control = self
                 .secondary_button(p, "font-open", Cmd::OpenFontPicker, "选择字体…", cx)
                 .into_any_element();
             cards.push(self.setting_card(p, stacked, "界面字体", desc, Some(control)));
+        }
+
+        if self.setting_matches("界面字号 字号 字体大小 文字大小 缩放 font size scale") {
+            let options = FontScale::CHOICES.map(|(value, label)| {
+                (
+                    label,
+                    self.prefs.font_scale == value,
+                    Cmd::Set(Change::FontScale(value)),
+                )
+            });
+            let control = self
+                .setting_choices(p, "settings-font-scale", &options, px(360.), cx)
+                .into_any_element();
+            cards.push(self.setting_card(
+                p,
+                stacked,
+                "界面字号",
+                self.setting_desc(p, "调整界面文字与图标的相对大小（小 90% / 标准 100% / 大 110% / 特大 125%）。布局宽度和表格行高保持不变；窗口较窄时文字可能换行或截断。Windows 显示缩放（DPI）由系统单独控制，界面会自动适配。"),
+                Some(control),
+            ));
         }
 
         if self.setting_matches("进程概况带 概况 曲线 ribbon overview") {
@@ -1340,8 +1452,8 @@ impl Atlas {
                 .child(self.setting_choices(p, "settings-hotkey", &options, px(340.), cx))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(model::font_px(12.))
+                        .line_height(model::font_px(18.))
                         .text_color(if failed { p.warn } else { p.muted })
                         .child(summary),
                 );
@@ -1420,7 +1532,7 @@ impl Atlas {
                 Some(
                     div().w(px(340.)).flex_none().child(self.confirm_row(
                         p,
-                        "将以管理员身份重新启动 RAM Atlas。当前定时清理、基线设置与打开的只读快照会丢失。",
+                        "确认后将弹出 Windows UAC 授权窗口，并以管理员身份重新启动 RAM Atlas。当前定时清理、基线设置与打开的只读快照会丢失。",
                         "确认重启",
                         Cmd::RelaunchAdmin,
                         cx,
@@ -1474,16 +1586,16 @@ impl Atlas {
             body = body.child(
                 div()
                     .min_w_0()
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
+                    .text_size(model::font_px(12.5))
+                    .line_height(model::font_px(19.))
                     .text_color(p.muted)
                     .child(prefs::config_path().display().to_string()),
             );
             if let Some(error) = &self.settings_error {
                 body = body.child(
                     div()
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
+                        .text_size(model::font_px(12.5))
+                        .line_height(model::font_px(19.))
                         .text_color(p.warn)
                         .child(error.clone()),
                 );

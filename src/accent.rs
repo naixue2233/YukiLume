@@ -111,6 +111,26 @@ pub fn hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0xFFFFFF)
 }
 
+/// Build an `0xRRGGBB` color from hue/saturation/lightness in `0..=1`.
+pub fn from_hsl(h: f32, s: f32, l: f32) -> u32 {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let channel = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(r) << 16) | (channel(g) << 8) | channel(b)
+}
+
 /// Accepts `#RRGGBB`, `RRGGBB`, and three-digit shorthand (`#abc`).
 pub fn parse_hex(text: &str) -> Option<u32> {
     let raw = text.trim().trim_start_matches('#');
@@ -192,6 +212,21 @@ mod tests {
         assert_eq!(parse_hex(""), None);
         assert_eq!(normalize_hex("4f8ef7").as_deref(), Some("#4F8EF7"));
         assert_eq!(hex(0x4F8EF7), "#4F8EF7");
+    }
+
+    #[test]
+    fn hsl_round_trips_primary_hues() {
+        assert_eq!(from_hsl(0.0, 1.0, 0.5), 0xFF0000);
+        assert_eq!(from_hsl(1.0 / 3.0, 1.0, 0.5), 0x00FF00);
+        assert_eq!(from_hsl(2.0 / 3.0, 1.0, 0.5), 0x0000FF);
+        assert_eq!(from_hsl(0.6, 0.0, 0.5), 0x808080);
+        assert_eq!(from_hsl(0.0, 0.0, 0.0), BLACK);
+        assert_eq!(from_hsl(0.0, 0.0, 1.0), WHITE);
+        // The wheel's 24 stops produce distinct, non-grey colors.
+        let wheel: Vec<_> = (0..24).map(|i| from_hsl(i as f32 / 24.0, 0.72, 0.55)).collect();
+        for (i, color) in wheel.iter().enumerate() {
+            assert_ne!(*color, from_hsl(i as f32 / 24.0, 0.0, 0.55));
+        }
     }
 
     #[test]
