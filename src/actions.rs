@@ -1,20 +1,156 @@
 use super::*;
+use crate::accent;
 use std::sync::mpsc::TryRecvError;
 
+const TRAY_LOST_GRACE: Duration = Duration::from_secs(10);
+
 impl Atlas {
-    fn note(&mut self, msg: impl Into<String>) {
+    pub(super) fn note(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
     }
     fn tell(&mut self, msg: impl Into<String>) {
         self.report = msg.into();
         self.panel = Some(Panel::Report);
     }
+    pub(super) fn tray_ready(&self) -> bool {
+        self.tray.as_ref().is_some_and(Tray::available)
+    }
+    fn tray_status(&self, w: &Window) -> tray::TrayStatus {
+        let system = &self.snap.system;
+        tray::TrayStatus {
+            shown: !self.hidden && tray::shown(w),
+            offline: self.live.is_some(),
+            busy: self.job.is_some(),
+            heavy: self.heavy_view(),
+            paused: self.paused,
+            timer: self.timer.remaining(),
+            hotkey: self.prefs.hotkey,
+            tip: tray::tooltip(
+                self.live.is_some(),
+                self.paused,
+                system.total,
+                system.available,
+            ),
+        }
+    }
+    pub(super) fn sync_tray(&self, w: &Window) {
+        if let Some(tray) = &self.tray {
+            tray.set_status(self.tray_status(w));
+        }
+    }
+    fn heavy_view(&self) -> bool {
+        self.view.files() || self.view.physical()
+    }
+    fn can_pause(&self) -> bool {
+        self.live.is_none() && (!self.heavy_view() || self.paused)
+    }
+    fn toggle_pause(&mut self) {
+        if !self.can_pause() {
+            return;
+        }
+        self.paused = !self.paused;
+        if !self.paused {
+            self.sample();
+        }
+    }
+    pub(super) fn show_main(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        tray::visible(w, true);
+        w.activate_window();
+        self.hidden = false;
+        self.tray_lost = None;
+        if self.live.is_none()
+            && !self.paused
+            && self.sampled.elapsed() >= Duration::from_secs(self.interval)
+        {
+            self.sample();
+        }
+        self.sync_tray(w);
+        cx.notify();
+    }
+    pub(super) fn hide_to_tray(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.tray_ready() {
+            self.note("系统托盘不可用，无法隐藏窗口");
+            cx.notify();
+            return;
+        }
+        self.panel = None;
+        self.hidden = true;
+        self.tray_lost = None;
+        tray::visible(w, false);
+        if self.notifications && !self.hide_notice_shown {
+            self.hide_notice_shown = true;
+            if let Some(tray) = &self.tray {
+                let body = if self.timer.enabled() {
+                    "采样和定时清理会继续运行。单击托盘图标恢复窗口，右键可退出。"
+                } else {
+                    "采样会继续运行。单击托盘图标恢复窗口，右键可退出。"
+                };
+                tray.notify(tray::Notice::info("RAM Atlas 仍在后台运行", body));
+            }
+        }
+        self.sync_tray(w);
+        cx.notify();
+    }
+    fn notify_away(&self, w: &Window, notice: tray::Notice) {
+        if self.notifications && (self.hidden || !tray::shown(w)) {
+            if let Some(tray) = &self.tray {
+                tray.notify(notice);
+            }
+        }
+    }
+    /// Called by GPUI when the window is about to close. Returning false keeps
+    /// the window alive: either it is hidden to the notification area, or the
+    /// close-choice dialog is shown and waits for the user.
+    pub(super) fn close_requested(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quitting {
+            return true;
+        }
+        if self.panel == Some(Panel::Close) {
+            // Keep the outstanding question instead of replacing it.
+            return false;
+        }
+        if !self.tray_ready() {
+            // Hiding is impossible without a tray, so close directly.
+            self.quitting = true;
+            self.timer.cancel();
+            return true;
+        }
+        match self.prefs.close_behavior() {
+            prefs::CloseBehavior::Ask => {
+                self.close_remember = false;
+                self.panel = Some(Panel::Close);
+                w.focus(&self.focus, cx);
+                cx.notify();
+                false
+            }
+            prefs::CloseBehavior::Hide => {
+                self.hide_to_tray(w, cx);
+                false
+            }
+            prefs::CloseBehavior::Exit => {
+                self.quitting = true;
+                self.timer.cancel();
+                true
+            }
+        }
+    }
     pub(super) fn reorder(&mut self) {
         self.order = self
             .data
             .order(&self.query, self.sort, self.exact.as_deref());
+        if self.view == View::Processes && self.prefs.hide_system {
+            let order = std::mem::take(&mut self.order);
+            self.order = model::visible_processes(order, &self.snap.system.processes);
+        }
         if self.selection.is_some_and(|id| !self.order.contains(&id)) {
             self.selection = None;
+        }
+    }
+    /// Runs any work the initial view needs, e.g. a physical/files scan when
+    /// the user chose such a view as their startup page.
+    pub(super) fn prepare_start(&mut self) {
+        if self.needs_scan() {
+            self.refresh();
         }
     }
     fn rebuild(&mut self) {
@@ -249,6 +385,7 @@ impl Atlas {
             }
             Ok(Output::Opened(snap, path)) => {
                 self.timer.cancel();
+                self.paused = false;
                 self.panel = None;
                 let old = std::mem::replace(&mut self.snap, snap);
                 let prior = self.live.take().map_or(old, |(live, _)| live);
@@ -259,36 +396,70 @@ impl Atlas {
                 self.note("已打开只读快照，定时清理已关闭");
             }
             Ok(Output::Saved(p)) => self.note(format!("已保存到 {}", p.display())),
+            Ok(Output::SettingsExported(p)) => {
+                self.note(format!("设置已导出到 {}", p.display()));
+            }
+            Ok(Output::SettingsImported(imported)) => self.apply_import(imported, w, cx),
             Ok(Output::Cleaned(result)) => {
                 self.sample();
+                let failed = result.failed;
+                let (title, body) = if failed {
+                    ("内存清理未完全成功", timer::summary(&result.report))
+                } else {
+                    ("内存清理已完成", timer::summary(&result.report))
+                };
                 self.tell(result.report);
+                let notice = if failed {
+                    tray::Notice::error(title, body)
+                } else {
+                    tray::Notice::info(title, body)
+                };
+                self.notify_away(w, notice);
             }
             Ok(Output::Cancelled) => {}
-            Err(e) => self.tell(e),
+            Err(e) => {
+                self.notify_away(w, tray::Notice::error("RAM Atlas 后台任务失败", e.clone()));
+                self.tell(e);
+            }
         }
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tray) = &self.tray {
-            for action in tray.take() {
-                match action {
-                    TrayAction::Show => {
-                        tray::visible(w, true);
-                        w.activate_window();
-                    }
-                    TrayAction::Refresh => self.sample(),
-                    TrayAction::TogglePause => {
-                        if self.live.is_none() {
-                            self.paused = !self.paused;
-                        }
-                    }
-                    TrayAction::Exit => {
-                        self.timer.cancel();
-                        w.remove_window();
-                        return;
+        let commands = self.tray.as_ref().map(Tray::take).unwrap_or_default();
+        for action in commands {
+            match action {
+                TrayAction::Show => self.show_main(w, cx),
+                TrayAction::Hide => self.hide_to_tray(w, cx),
+                TrayAction::Toggle => {
+                    if self.hidden || !tray::shown(w) {
+                        self.show_main(w, cx);
+                    } else if w.is_window_active() {
+                        self.hide_to_tray(w, cx);
+                    } else {
+                        self.show_main(w, cx);
                     }
                 }
-                cx.notify();
+                TrayAction::Refresh => self.refresh(),
+                TrayAction::TogglePause => self.toggle_pause(),
+                TrayAction::Clean => {
+                    if self.live.is_none() {
+                        self.show_main(w, cx);
+                        self.command(Cmd::Clean(false), w, cx);
+                    }
+                }
+                TrayAction::Timer => {
+                    if self.live.is_none() {
+                        self.show_main(w, cx);
+                        self.command(Cmd::Clean(true), w, cx);
+                    }
+                }
+                TrayAction::Exit => {
+                    self.quitting = true;
+                    self.timer.cancel();
+                    w.remove_window();
+                    return;
+                }
             }
+            cx.notify();
         }
         if let Some((_, rx)) = &self.job {
             let result = match rx.try_recv() {
@@ -306,22 +477,36 @@ impl Atlas {
                 cx.notify();
             }
         }
-        if let Some(rx) = &self.timer.events {
-            match rx.try_recv() {
+        let event = self.timer.events.as_ref().map(|rx| rx.try_recv());
+        if let Some(event) = event {
+            match event {
                 Ok((deadline, result)) => {
                     self.timer.deadline = Some(deadline);
                     self.timer.log = timer::timer_log(&result);
+                    let (title, body) = timer::outcome_notice(&result);
+                    let notice = if result.failed {
+                        tray::Notice::error(title, body)
+                    } else if timer::skipped(&result) {
+                        tray::Notice::warning(title, body)
+                    } else {
+                        tray::Notice::info(title, body)
+                    };
                     if result.failed {
                         self.timer.cancel();
                         self.tell(format!("定时清理已因错误停止\n\n{}", self.timer.log));
                     } else {
                         self.note("定时任务已结束本轮，可在清理设置中查看结果");
                     }
+                    self.notify_away(w, notice);
                     cx.notify();
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.timer.cancel();
                     self.tell("定时任务中断，已停止。");
+                    self.notify_away(
+                        w,
+                        tray::Notice::error("定时清理已停止", "定时任务中断，已停止。"),
+                    );
                     cx.notify();
                 }
                 _ => {}
@@ -340,13 +525,51 @@ impl Atlas {
             self.message = None;
             cx.notify();
         }
+        let away = self.hidden || !tray::shown(w);
+        let interval = if away {
+            self.prefs.background_secs()
+        } else {
+            self.interval
+        };
         if self.live.is_none()
             && !self.paused
-            && self.sampled.elapsed() >= Duration::from_secs(self.interval)
+            && self.sampled.elapsed() >= Duration::from_secs(interval)
         {
             self.sample();
             cx.notify();
         }
+        let ready = self.tray_ready();
+        if ready != self.last_tray_ready {
+            self.last_tray_ready = ready;
+            cx.notify();
+        }
+        let hotkey = self.tray.as_ref().map(Tray::hotkey_state);
+        if hotkey != self.last_hotkey {
+            self.last_hotkey = hotkey;
+            cx.notify();
+        }
+        // If Explorer or the tray thread disappears while the window is
+        // hidden, bring the window back rather than leaving no way to reach it.
+        if self.hidden && !ready {
+            let since = *self.tray_lost.get_or_insert_with(Instant::now);
+            if since.elapsed() >= TRAY_LOST_GRACE {
+                self.tray_lost = None;
+                self.show_main(w, cx);
+                self.note("系统托盘不可用，已恢复窗口");
+            }
+        } else {
+            self.tray_lost = None;
+        }
+        if !self.headless && self.prefs.accent_mode == prefs::AccentMode::System {
+            let system_accent = accent::system();
+            if accent::base() != system_accent {
+                accent::set_base(system_accent);
+                let font = prefs::resolve_font(&self.prefs, &self.fonts).to_string();
+                shell::theme(self.dark, &font, cx);
+                cx.notify();
+            }
+        }
+        self.sync_tray(w);
     }
     pub(super) fn can_review(&self) -> bool {
         self.live.is_none()
@@ -358,21 +581,25 @@ impl Atlas {
     pub(super) fn command(&mut self, cmd: Cmd, w: &mut Window, cx: &mut Context<Self>) {
         use Cmd::*;
         match cmd {
-            Nav(v) => self.navigate(v, w, cx),
-            Collapse => self.collapsed = !self.collapsed,
-            Refresh => self.refresh(),
-            Pause if self.live.is_none() => {
-                self.paused = !self.paused;
-                if !self.paused {
-                    self.sample();
-                }
+            Nav(v) => {
+                self.settings_open = false;
+                self.settings_confirm = None;
+                self.navigate(v, w, cx);
             }
+            Collapse => {
+                self.collapsed = !self.collapsed;
+                self.prefs.sidebar_collapsed = self.collapsed;
+                self.save_prefs(cx);
+            }
+            Refresh => self.refresh(),
+            Pause => self.toggle_pause(),
             Open => self.open(None),
             Live => {
                 if let Some((snap, _)) = self.live.take() {
                     self.snap = snap;
                     self.message = None;
                     self.base = None;
+                    self.paused = false;
                     self.sample();
                     self.navigate(self.view, w, cx);
                 }
@@ -408,8 +635,12 @@ impl Atlas {
                 });
             }
             Theme => {
-                self.dark = !self.dark;
-                shell::theme(self.dark, cx);
+                let next = if self.dark {
+                    prefs::ThemePref::Light
+                } else {
+                    prefs::ThemePref::Dark
+                };
+                self.change_setting(prefs::Change::Theme(next), w, cx);
             }
             Mini => {
                 if w.is_maximized() {
@@ -430,11 +661,103 @@ impl Atlas {
             }
             Pin => {
                 self.pinned = !self.pinned;
+                self.prefs.pinned = self.pinned;
                 tray::topmost(w, self.pinned);
+                self.save_prefs(cx);
             }
-            Tray if self.tray.is_some() => {
-                self.panel = None;
-                tray::visible(w, false);
+            Tray => self.hide_to_tray(w, cx),
+            Settings => self.open_settings(w, cx),
+            SettingsSection(section) => self.select_settings_section(section, w, cx),
+            Set(change) => self.change_setting(change, w, cx),
+            ApplyAccent => {
+                let raw = self.accent_input.read(cx).value().trim().to_string();
+                match accent::parse_hex(&raw) {
+                    Some(value) => {
+                        self.accent_error = None;
+                        self.change_setting(prefs::Change::AccentColor(value), w, cx);
+                    }
+                    None => {
+                        self.accent_error =
+                            Some("请输入 #RRGGBB 或 3 位 / 6 位十六进制颜色".into());
+                        cx.notify();
+                    }
+                }
+            }
+            SettingsConfirm(confirm) => {
+                self.settings_confirm = Some(confirm);
+                cx.notify();
+            }
+            SettingsCancel => {
+                self.settings_confirm = None;
+                cx.notify();
+            }
+            ClearSettingsSearch => self.clear_settings_query(w, cx),
+            OpenFontPicker => self.open_font_picker(w, cx),
+            ReconnectTray => {
+                self.tray.take();
+                self.tray = tray::Tray::spawn();
+                self.last_tray_ready = self.tray_ready();
+                self.tray_lost = None;
+                self.note(if self.tray_ready() {
+                    "系统托盘已重新连接"
+                } else if self.tray.is_some() {
+                    "正在尝试连接系统托盘…"
+                } else {
+                    "无法启用系统托盘"
+                });
+            }
+            RetryHotkey => {
+                if let Some(tray) = &self.tray {
+                    tray.resync();
+                }
+                self.note("正在重试注册全局快捷键");
+            }
+            RelaunchAdmin => self.relaunch_admin(w, cx),
+            ExportSettings => {
+                self.settings_confirm = None;
+                let prefs = self.prefs.clone();
+                self.worker("正在导出设置", move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("RAM Atlas 设置", &["json"])
+                        .set_file_name("RAM-Atlas-settings.json")
+                        .save_file()
+                    else {
+                        return Ok(Output::Cancelled);
+                    };
+                    prefs::export(&prefs, &path)?;
+                    Ok(Output::SettingsExported(path))
+                });
+            }
+            ImportSettings => {
+                self.settings_confirm = None;
+                self.worker("正在导入设置", move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("RAM Atlas 设置", &["json"])
+                        .pick_file()
+                    else {
+                        return Ok(Output::Cancelled);
+                    };
+                    prefs::import(&path).map(Output::SettingsImported)
+                });
+            }
+            ResetSettings => self.reset_settings(w, cx),
+            OpenConfigFolder => {
+                let dir = prefs::config_dir();
+                let opened = std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("无法创建设置文件夹：{e}"))
+                    .and_then(|_| prefs::open_folder(&dir));
+                if let Err(e) = opened {
+                    self.note(e);
+                }
+            }
+            CopyDiagnostics => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.diagnostics()));
+                self.note("已复制诊断信息");
+            }
+            OpenLink(link) => {
+                if let Err(e) = prefs::open_url(link.url()) {
+                    self.note(e);
+                }
             }
             Base => {
                 self.base = if self.base.is_some() {
@@ -445,13 +768,51 @@ impl Atlas {
                 self.sort = self.view.sort();
                 self.rebuild();
             }
-            Settings => self.panel = Some(Panel::Settings),
             Close => {
-                self.panel = if self.panel == Some(Panel::Confirm) {
-                    Some(Panel::Clean)
+                if self.panel.is_some() {
+                    self.panel = if self.panel == Some(Panel::Confirm) {
+                        Some(Panel::Clean)
+                    } else {
+                        None
+                    };
+                } else if self.settings_open {
+                    self.settings_open = false;
+                    self.settings_confirm = None;
                 } else {
-                    None
+                    self.panel = None;
                 }
+            }
+            CloseHide => {
+                if self.close_remember {
+                    self.change_setting(
+                        prefs::Change::CloseBehavior(prefs::CloseBehavior::Hide),
+                        w,
+                        cx,
+                    );
+                }
+                self.panel = None;
+                if self.tray_ready() {
+                    self.hide_to_tray(w, cx);
+                } else {
+                    self.note("系统托盘不可用，无法隐藏窗口");
+                    cx.notify();
+                }
+            }
+            CloseExit => {
+                if self.close_remember {
+                    self.change_setting(
+                        prefs::Change::CloseBehavior(prefs::CloseBehavior::Exit),
+                        w,
+                        cx,
+                    );
+                }
+                self.quitting = true;
+                self.timer.cancel();
+                w.remove_window();
+            }
+            ToggleCloseRemember => {
+                self.close_remember = !self.close_remember;
+                cx.notify();
             }
             Clean(schedule) if self.live.is_none() => {
                 self.scheduled = schedule;
@@ -480,7 +841,6 @@ impl Atlas {
                 self.minutes
                     .update(cx, |s, cx| s.set_value(min.to_string(), w, cx));
             }
-            Interval(seconds) => self.interval = seconds,
             Review if self.can_review() => self.panel = Some(Panel::Confirm),
             Run if self.panel == Some(Panel::Confirm) && self.can_review() => {
                 self.panel = None;
@@ -530,7 +890,9 @@ impl Atlas {
             Info => self.tell(self.context_info()),
             _ => {}
         }
-        if self.panel.is_some() || cmd == Close {
+        if self.panel == Some(Panel::Font) {
+            self.font_search.update(cx, |s, cx| s.focus(w, cx));
+        } else if self.panel.is_some() || cmd == Close {
             w.focus(&self.focus, cx);
         }
         cx.notify();

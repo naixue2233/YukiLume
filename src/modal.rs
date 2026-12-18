@@ -3,40 +3,15 @@ use Cmd::*;
 use shell::{bold, colors, column, icon, row, spacer, text};
 
 impl Atlas {
-    fn segment(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        selected: bool,
-        cmd: Cmd,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn clean_body(&self, mini: bool, dialog_width: Pixels, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
-        self.btn(id, cmd, "", label, "", cx)
-            .flex_1()
-            .px(px(4.))
-            .relative()
-            .when(selected, |d| {
-                d.bg(p.card).shadow_xs().child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .h(px(3.))
-                        .w(px(16.))
-                        .rounded(px(2.))
-                        .bg(p.accent),
-                )
-            })
-    }
-    fn clean_body(&self, mini: bool, cx: &mut Context<Self>) -> Div {
-        let p = colors(self.dark);
+        let choice_width = (dialog_width - px(46.)).max(px(200.));
+        let options = [
+            ("手动清理", !self.scheduled, Clean(false)),
+            ("定时清理", self.scheduled, Clean(true)),
+        ];
         let mut body = column().gap(px(13.)).flex_none().child(
-            row()
-                .rounded(px(6.))
-                .p(px(3.))
-                .bg(p.body)
-                .child(self.segment("immediate", "手动清理", !self.scheduled, Clean(false), cx))
-                .child(self.segment("timed", "定时清理", self.scheduled, Clean(true), cx)),
+            self.setting_choices(p, "clean-mode", &options, choice_width, cx),
         );
         if self.scheduled {
             let mut times = row()
@@ -197,35 +172,151 @@ impl Atlas {
         }
         body
     }
-    fn settings_body(&self, cx: &mut Context<Self>) -> Div {
+    fn font_body(&self, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
-        let mut intervals = row().rounded(px(6.)).p(px(3.)).bg(p.body);
-        for (id, name, n) in [
-            ("1s", "1 秒", 1),
-            ("2s", "2 秒", 2),
-            ("5s", "5 秒", 5),
-            ("10s", "10 秒", 10),
-            ("30s", "30 秒", 30),
-        ] {
-            intervals =
-                intervals.child(self.segment(id, name, self.interval == n, Interval(n), cx));
+        let query = self.font_query.trim();
+        let missing = prefs::font_missing(&self.prefs, &self.fonts);
+        let mut rows = column().gap(px(3.)).flex_none();
+        let mut shown = 0;
+        for (i, name) in self.fonts.iter().enumerate() {
+            let default = i == 0;
+            let label = if default {
+                format!("默认（{name}）")
+            } else {
+                name.clone()
+            };
+            let haystack = if default {
+                format!("默认 default {name}")
+            } else {
+                name.clone()
+            };
+            if !prefs::matches(query, &haystack) {
+                continue;
+            }
+            shown += 1;
+            let selected = if default {
+                self.prefs.font.is_none() || missing
+            } else {
+                self.prefs.font.as_deref() == Some(name.as_str())
+            };
+            let mut row = row()
+                .id(("font-row", i))
+                .h(px(35.))
+                .px(px(10.))
+                .gap(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .when(selected, |d| d.bg(p.selected))
+                .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |a, _, w, cx| {
+                    a.command(Cmd::Set(prefs::Change::Font(i)), w, cx)
+                }));
+            row = if default {
+                row.child(text(label, 13.5, if selected { p.accent } else { p.ink }))
+            } else {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(name.clone())
+                        .text_size(px(13.5))
+                        .text_color(if selected { p.accent } else { p.ink })
+                        .child(label),
+                )
+            };
+            if selected {
+                row = row.child(spacer()).child(icon("\u{e73e}", 12.).text_color(p.accent));
+            }
+            rows = rows.child(row);
         }
-        column().gap(px(13.)).flex_none()
-            .child(bold("实时采样间隔",14.,p.ink)).child(intervals)
-            .child(div().line_height(px(20.)).text_size(px(13.)).text_color(p.muted).child("物理页和文件映射仅在首次进入或手动刷新时扫描。快照会包含最近一次扫描的结果。"))
-            .child(row().justify_between().child(bold("外观",14.,p.ink))
-               .child(self.btn("toggle",Theme,if self.dark{"\u{e706}"}else{"\u{e708}"},if self.dark{"切换为浅色"}else{"切换为深色"},"",cx)))
-            .child(row().justify_between().child(bold("通知区域",14.,p.ink))
-                .when(self.tray.is_some(),|d|d.child(self.btn("hide",Tray,"\u{e896}","隐藏到托盘","",cx)))
-                .when(self.tray.is_none(),|d|d.child(text("未启用",13.,p.muted))))
-            .child(div().h(px(1.)).bg(p.border))
-            .child(text("RAM Atlas   0.3.0    ·    Rust  /  GPUI Kit",13.,p.muted))
+        if shown == 0 {
+            rows = rows.child(text("没有找到匹配的字体", 13., p.muted).p(px(10.)));
+        }
+        column()
+            .gap(px(10.))
+            .flex_none()
+            .child(
+                Input::new(&self.font_search)
+                    .cleanable(true)
+                    .prefix(icon("\u{e721}", 15.).text_color(p.muted))
+                    .h(px(34.)),
+            )
+            .child(rows)
+    }
+    fn close_body(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let checked = self.close_remember;
+        let checkbox = row()
+            .id("close-remember")
+            .gap(px(9.))
+            .py(px(4.))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|a, _, w, cx| a.command(ToggleCloseRemember, w, cx)))
+            .child(
+                div()
+                    .size(px(19.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if checked { p.accent } else { p.border })
+                    .when(checked, |d| {
+                        d.bg(p.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("\u{e73e}", 12.).text_color(p.on_accent))
+                    }),
+            )
+            .child(text("记住我的选择，下次不再询问", 13.5, p.ink));
+        column()
+            .gap(px(9.))
+            .flex_none()
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
+                    .text_color(p.ink)
+                    .child("关闭窗口后要收起到托盘，还是直接退出？"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(19.))
+                    .text_color(p.muted)
+                    .child("收起到托盘：继续在通知区域运行，采样与定时清理不中断。"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(19.))
+                    .text_color(p.muted)
+                    .child("直接退出：停止采样与定时清理并退出程序。"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(p.muted)
+                    .child("勾选后，下次关闭会直接执行本次选择，不再弹出此提示；可在「设置 → 启动与后台 → 关闭窗口时」改回「每次询问」。"),
+            )
+            .child(checkbox)
     }
     pub(super) fn dialog(&self, panel: Panel, s: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
+        let dialog_width = (s.width - px(36.)).min(px(510.));
         let (title, body) = match panel {
-            Panel::Clean => ("内存清理", self.clean_body(s.width < px(570.), cx)),
-            Panel::Settings => ("设置", self.settings_body(cx)),
+            Panel::Clean => (
+                "内存清理",
+                self.clean_body(s.width < px(570.), dialog_width, cx),
+            ),
+            Panel::Font => ("界面字体", self.font_body(cx)),
             Panel::Confirm => (
                 if self.scheduled {
                     "确认定时清理"
@@ -243,6 +334,7 @@ impl Atlas {
                         .child(self.report.clone()),
                 ),
             ),
+            Panel::Close => ("关闭 RAM Atlas", self.close_body(cx)),
         };
         let mut footer = row()
             .w_full()
@@ -253,28 +345,50 @@ impl Atlas {
             .border_color(p.border)
             .flex_none()
             .justify_end();
-        if matches!(panel, Panel::Clean | Panel::Confirm) {
-            let (cmd, label) = if panel == Panel::Clean {
-                (Review, "下一步")
-            } else if self.scheduled {
-                (Run, "启用定时清理")
-            } else {
-                (Run, "立即清理")
+        if panel == Panel::Close {
+            footer = footer
+                .child(
+                    self.btn("close-cancel", Close, "", "取消", "取消关闭  Esc", cx)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.card)
+                        .w(px(84.)),
+                )
+                .child(
+                    self.btn("close-exit", CloseExit, "", "直接退出", "", cx)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.card)
+                        .w(px(104.)),
+                )
+                .child(
+                    self.btn("close-hide", CloseHide, "", "收起到托盘", "", cx)
+                        .w(px(116.)),
+                );
+        } else {
+            if matches!(panel, Panel::Clean | Panel::Confirm) {
+                let (cmd, label) = if panel == Panel::Clean {
+                    (Review, "下一步")
+                } else if self.scheduled {
+                    (Run, "启用定时清理")
+                } else {
+                    (Run, "立即清理")
+                };
+                footer = footer.child(self.btn("review", cmd, "", label, "", cx).w(px(132.)));
+            }
+            let cancel = match panel {
+                Panel::Confirm => "返回",
+                Panel::Clean => "取消",
+                _ => "关闭",
             };
-            footer = footer.child(self.btn("review", cmd, "", label, "", cx).w(px(132.)));
+            footer = footer.child(
+                self.btn("cancel", Close, "", cancel, "", cx)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .w(px(116.)),
+            );
         }
-        let cancel = match panel {
-            Panel::Confirm => "返回",
-            Panel::Clean => "取消",
-            _ => "关闭",
-        };
-        footer = footer.child(
-            self.btn("cancel", Close, "", cancel, "", cx)
-                .border_1()
-                .border_color(p.border)
-                .bg(p.card)
-                .w(px(116.)),
-        );
         let dialog = column()
             .bg(p.card)
             .rounded(px(10.))
@@ -282,7 +396,7 @@ impl Atlas {
             .border_color(p.border)
             .overflow_hidden()
             .shadow_lg()
-            .w((s.width - px(36.)).min(px(510.)))
+            .w(dialog_width)
             .child(
                 row()
                     .pt(px(19.))
@@ -310,6 +424,6 @@ impl Atlas {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000062))
-            .child(dialog)
+            .child(motion::enter(("dialog-enter", panel as usize), dialog))
     }
 }

@@ -38,7 +38,8 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             w.resize(size(dims.width + px(1.), dims.height + px(1.)));
             entity.update(cx, |s, cx| {
                 s.dark = false;
-                shell::theme(false, cx);
+                let font = prefs::resolve_font(&s.prefs, &s.fonts).to_string();
+                shell::theme(false, &font, cx);
                 cx.notify();
             });
         })
@@ -146,6 +147,264 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             });
             cx.background_executor()
                 .timer(Duration::from_millis(300))
+                .await;
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        let image = w.render_to_image().unwrap();
+                        eprintln!("{} {:?}", file, image.dimensions());
+                        image.save(dir.join(file)).unwrap();
+                    })
+                .unwrap()
+            });
+        }
+        // Settings page walk-through: every section is captured after a real
+        // click, so layout errors and missing handlers surface here without
+        // touching the user's desktop or settings file.
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.command(Cmd::Close, w, cx);
+                        w.resize(size(px(1260.), px(802.)));
+                        a.command(Cmd::ResetSettings, w, cx);
+                        a.command(
+                            Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),
+                            w,
+                            cx,
+                        );
+                        a.command(Cmd::Nav(View::Processes), w, cx);
+                        a.command(Cmd::Settings, w, cx);
+                        assert!(a.settings_open);
+                    });
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        for (i, file) in [
+            "settings-appearance.png",
+            "settings-dark.png",
+            "settings-background.png",
+            "settings-data.png",
+            "settings-units.png",
+            "settings-units-table.png",
+            "settings-reopen.png",
+            "settings-shortcuts.png",
+            "settings-permissions.png",
+            "settings-config.png",
+            "settings-search.png",
+            "settings-font.png",
+            "settings-font-picked.png",
+            "settings-mini.png",
+            "settings-compact.png",
+            "settings-compact-data.png",
+            "settings-short.png",
+            "accent-system.png",
+            "accent-custom.png",
+            "accent-orange.png",
+            "accent-invalid.png",
+            "accent-purple-light.png",
+            "accent-purple-dark.png",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        match i {
+                            1 => {
+                                click(w, cx, 1180., 203.);
+                                let app = entity.read(cx);
+                                assert_eq!(app.prefs.theme, prefs::ThemePref::Dark);
+                                assert!(app.dark, "dark theme applied");
+                                click(w, cx, 1205., 670.);
+                                assert!(!entity.read(cx).prefs.heat, "heat toggle");
+                                click(w, cx, 1205., 670.);
+                                assert!(entity.read(cx).prefs.heat, "heat toggle back");
+                            }
+                            2 => {
+                                click(w, cx, 1070., 203.);
+                                assert_eq!(entity.read(cx).prefs.theme, prefs::ThemePref::Light);
+                                click(w, cx, 250., 211.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Background);
+                            }
+                            3 => {
+                                click(w, cx, 250., 253.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Data);
+                            }
+                            4 => {
+                                click(w, cx, 1180., 313.);
+                                let app = entity.read(cx);
+                                assert_eq!(app.prefs.units, model::UnitStyle::Si);
+                                assert_eq!(model::unit_style(), model::UnitStyle::Si);
+                            }
+                            5 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::Close, w, cx);
+                                    a.command(Cmd::Nav(View::Processes), w, cx);
+                                    assert!(!a.settings_open);
+                                });
+                            }
+                            6 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::Settings, w, cx);
+                                    assert!(a.settings_open);
+                                });
+                            }
+                            7 => {
+                                click(w, cx, 250., 295.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Shortcuts);
+                            }
+                            8 => {
+                                click(w, cx, 250., 337.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Permissions);
+                            }
+                            9 => {
+                                click(w, cx, 250., 379.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Config);
+                            }
+                            10 => {
+                                click(w, cx, 280., 130.);
+                                entity.update(cx, |a, cx| {
+                                    a.settings_search
+                                        .update(cx, |s, cx| s.set_value("tray", w, cx));
+                                    a.settings_query = "tray".into();
+                                    assert_eq!(a.settings_query, "tray");
+                                });
+                            }
+                            11 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::ClearSettingsSearch, w, cx);
+                                    assert!(a.settings_query.is_empty());
+                                });
+                                click(w, cx, 250., 169.);
+                                assert_eq!(entity.read(cx).settings_section, settings::Section::Appearance);
+                                // The category switch just started the content
+                                // entrance; the card is still ~8 px lower.
+                                click(w, cx, 1180., 500.);
+                                assert_eq!(entity.read(cx).panel, Some(Panel::Font));
+                            }
+                            12 => {
+                                click(w, cx, 520., 300.);
+                                let app = entity.read(cx);
+                                assert_eq!(app.panel, None);
+                                assert_eq!(app.prefs.font.as_deref(), Some("Arial"));
+                            }
+                            13 => {
+                                entity.update(cx, |a, cx| {
+                                    if a.panel.is_some() {
+                                        a.command(Cmd::Close, w, cx);
+                                    }
+                                    assert!(a.panel.is_none());
+                                    a.command(Cmd::ResetSettings, w, cx);
+                                    a.command(
+                                        Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),
+                                        w,
+                                        cx,
+                                    );
+                                    w.resize(size(px(448.), px(476.)));
+                                    assert!(a.settings_open);
+                                    assert_eq!(a.prefs.units, model::UnitStyle::Iec);
+                                });
+                            }
+                            14 => {
+                                entity.update(cx, |a, cx| {
+                                    w.resize(size(px(908.), px(542.)));
+                                    assert!(a.settings_open);
+                                    assert_eq!(a.settings_section, settings::Section::Appearance);
+                                    cx.notify();
+                                });
+                            }
+                            15 => {
+                                click(w, cx, 370., 126.);
+                                assert_eq!(
+                                    entity.read(cx).settings_section,
+                                    settings::Section::Data
+                                );
+                            }
+                            16 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(
+                                        Cmd::Set(prefs::Change::Units(model::UnitStyle::Si)),
+                                        w,
+                                        cx,
+                                    );
+                                    w.resize(size(px(740.), px(440.)));
+                                    cx.notify();
+                                });
+                            }
+                            17 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::ResetSettings, w, cx);
+                                    a.command(
+                                        Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),
+                                        w,
+                                        cx,
+                                    );
+                                    a.command(
+                                        Cmd::SettingsSection(settings::Section::Appearance),
+                                        w,
+                                        cx,
+                                    );
+                                    w.resize(size(px(1260.), px(802.)));
+                                    assert_eq!(a.prefs.accent_mode, prefs::AccentMode::System);
+                                    assert!(a.settings_open);
+                                });
+                            }
+                            18 => {
+                                click(w, cx, 687., 334.);
+                                assert_eq!(
+                                    entity.read(cx).prefs.accent_mode,
+                                    prefs::AccentMode::Custom
+                                );
+                                assert_eq!(entity.read(cx).prefs.accent_color, "#4F8EF7");
+                            }
+                            19 => {
+                                click(w, cx, 635., 372.);
+                                assert_eq!(entity.read(cx).prefs.accent_color, "#F97316");
+                            }
+                            20 => {
+                                entity.update(cx, |a, cx| {
+                                    a.accent_input
+                                        .update(cx, |s, cx| s.set_value("zzz", w, cx));
+                                    a.command(Cmd::ApplyAccent, w, cx);
+                                    assert!(a.accent_error.is_some());
+                                    assert_eq!(a.prefs.accent_color, "#F97316");
+                                });
+                            }
+                            21 => {
+                                entity.update(cx, |a, cx| {
+                                    a.accent_input
+                                        .update(cx, |s, cx| s.set_value("#7C5CFC", w, cx));
+                                    a.command(Cmd::ApplyAccent, w, cx);
+                                    assert!(a.accent_error.is_none());
+                                    assert_eq!(a.prefs.accent_color, "#7C5CFC");
+                                    assert_eq!(
+                                        a.prefs.accent_mode,
+                                        prefs::AccentMode::Custom
+                                    );
+                                });
+                            }
+                            22 => {
+                                click(w, cx, 1180., 203.);
+                                let app = entity.read(cx);
+                                assert_eq!(app.prefs.theme, prefs::ThemePref::Dark);
+                                assert!(app.dark);
+                            }
+                            _ => {}
+                        }
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap()
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(320))
                 .await;
             cx.update(|cx| {
                 handle

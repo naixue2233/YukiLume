@@ -1,5 +1,6 @@
 //! GPUI chart primitives. Plot x coordinates use sample timestamps, not frame counts.
 use crate::{
+    accent,
     model::{fraction, size as bytes},
     snapshot::{Snapshot, metrics},
 };
@@ -23,7 +24,7 @@ impl Colors {
             ink: tone(0xf5f5f5, 0x191919),
             muted: tone(0xb4b4b4, 0x606060),
             series: [
-                tone(0x60cdff, 0x0067c0),
+                rgb(accent::accent(dark)),
                 tone(0xb3a1fa, 0x7652c2),
                 tone(0xffbd69, 0xba6705),
                 tone(0x69d6bc, 0x00846e),

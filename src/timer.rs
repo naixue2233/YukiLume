@@ -15,6 +15,8 @@ pub(crate) struct Outcome {
     pub failed: bool,
 }
 
+pub(crate) const SKIPPED: &str = "其他操作进行中，本轮已跳过。";
+
 pub(crate) fn cleanup(choices: [bool; 4]) -> Result<Outcome, String> {
     let before = core::sample()?.available;
     let mut report = String::new();
@@ -117,7 +119,7 @@ impl Timer {
                         }),
                         Err(_) => Outcome {
                             failed: false,
-                            report: "其他操作进行中，本轮已跳过。".into(),
+                            report: SKIPPED.into(),
                         },
                     };
                     let again = !result.failed;
@@ -144,6 +146,41 @@ pub(crate) fn timer_log(result: &Outcome) -> String {
         local_time(crate::snapshot::now(), false),
         result.report
     )
+}
+
+/// The final two non-empty lines of a report are the memory delta, which is
+/// the part worth surfacing in a notification.
+pub(crate) fn summary(report: &str) -> String {
+    let lines: Vec<&str> = report
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return "本轮清理已完成。".into();
+    }
+    lines[lines.len().saturating_sub(2)..].join("\n")
+}
+
+pub(crate) fn skipped(result: &Outcome) -> bool {
+    !result.failed && result.report.trim() == SKIPPED
+}
+
+/// Title and body for a background notification, kept free of Win32 so the
+/// wording and failure handling can be unit tested.
+pub(crate) fn outcome_notice(result: &Outcome) -> (String, String) {
+    if result.failed {
+        let body = if result.report.trim().is_empty() {
+            "定时任务已停止。".into()
+        } else {
+            format!("定时任务已停止。\n{}", summary(&result.report))
+        };
+        ("定时清理失败".into(), body)
+    } else if skipped(result) {
+        ("定时清理已跳过".into(), SKIPPED.into())
+    } else {
+        ("定时清理已完成".into(), summary(&result.report))
+    }
 }
 
 #[cfg(test)]
@@ -209,5 +246,52 @@ mod tests {
         t.cancel();
         assert!(!t.enabled());
         assert!(t.remaining().is_none());
+    }
+
+    #[test]
+    fn notices_summarize_memory_delta_and_failures() {
+        let success = Outcome {
+            report: "缩减进程工作集  ·  系统已接受\n\n可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB".into(),
+            failed: false,
+        };
+        assert_eq!(summary(&success.report), "可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB");
+        assert_eq!(
+            outcome_notice(&success),
+            (
+                "定时清理已完成".into(),
+                "可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB".into()
+            )
+        );
+        assert!(!skipped(&success));
+
+        let skipping = Outcome {
+            report: SKIPPED.into(),
+            failed: false,
+        };
+        assert!(skipped(&skipping));
+        assert_eq!(
+            outcome_notice(&skipping),
+            ("定时清理已跳过".into(), SKIPPED.into())
+        );
+
+        let failed = Outcome {
+            report: "缩减进程工作集  ·  拒绝访问".into(),
+            failed: true,
+        };
+        assert_eq!(
+            outcome_notice(&failed),
+            (
+                "定时清理失败".into(),
+                "定时任务已停止。\n缩减进程工作集  ·  拒绝访问".into()
+            )
+        );
+        let empty = Outcome {
+            report: String::new(),
+            failed: true,
+        };
+        assert_eq!(
+            outcome_notice(&empty),
+            ("定时清理失败".into(), "定时任务已停止。".into())
+        );
     }
 }

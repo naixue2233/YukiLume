@@ -2,6 +2,7 @@
 //! Only the visible rows are materialized. The process badges use the system
 //! icon font so drawing the table never touches a process's executable.
 use super::Atlas;
+use crate::accent;
 use crate::model::{Cell, View, number};
 use gpui_kit::{
     component::{
@@ -40,9 +41,9 @@ impl Colors {
             border: pick(0x3d3d3d, 0xe5e5e5),
             ink: pick(0xf5f5f5, 0x191919),
             muted: pick(0xb4b4b4, 0x606060),
-            accent: pick(0x60cdff, 0x0067c0),
+            accent: rgb(accent::accent(dark)),
             hover: pick(0x353535, 0xf4f5f6),
-            selection: pick(0x23465b, 0xe0f0ff),
+            selection: rgb(accent::selection(dark)),
             header: pick(0x2d2d2d, 0xfafafa),
             increase: pick(0xffaa87, 0xa33914),
             decrease: pick(0x6ad7aa, 0x00764b),
@@ -308,7 +309,9 @@ impl Atlas {
                 Cell::Change(delta) if *delta > 0 => part = part.text_color(colors.increase),
                 Cell::Change(delta) if *delta < 0 => part = part.text_color(colors.decrease),
                 Cell::Missing | Cell::Bytes(0) => part = part.text_color(colors.muted),
-                Cell::Bytes(bytes) if view == View::Processes && !selected => {
+                Cell::Bytes(bytes)
+                    if view == View::Processes && !selected && self.prefs.heat =>
+                {
                     part = part.bg(colors.heat(*bytes))
                 }
                 Cell::Ratio(f) if *f > 0. => {

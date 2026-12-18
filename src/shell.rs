@@ -1,4 +1,6 @@
 use super::*;
+use crate::accent;
+use crate::prefs::RibbonMode;
 use Cmd::*;
 
 #[derive(Clone, Copy)]
@@ -25,13 +27,13 @@ pub(super) fn colors(dark: bool) -> Palette {
         muted: tone(0xb4b4b4, 0x606060),
         hover: tone(0x383838, 0xeaeaea),
         selected: tone(0x393939, 0xe5e5e5),
-        accent: tone(0x60cdff, 0x0067c0),
-        on_accent: tone(0x002138, 0xffffff),
+        accent: rgb(accent::accent(dark)),
+        on_accent: rgb(accent::on_accent(dark)),
         warn: tone(0xffc777, 0x955408),
         good: tone(0x6ddba2, 0x11855a),
     }
 }
-pub(super) fn theme(dark: bool, cx: &mut App) {
+pub(super) fn theme(dark: bool, font: &str, cx: &mut App) {
     gpui_kit::component::Theme::change(
         if dark {
             ThemeMode::Dark
@@ -43,7 +45,7 @@ pub(super) fn theme(dark: bool, cx: &mut App) {
     );
     let p = colors(dark);
     gpui_kit::component::Theme::update(cx, |t| {
-        t.font_family = "Microsoft YaHei UI".into();
+        t.font_family = font.to_string().into();
         t.font_size = px(14.);
         t.background = p.body.into();
         t.foreground = p.ink.into();
@@ -57,6 +59,8 @@ pub(super) fn theme(dark: bool, cx: &mut App) {
         t.secondary_hover = p.selected.into();
         t.input = p.border.into();
         t.ring = p.accent.into();
+        t.radius = px(6.);
+        t.radius_lg = px(8.);
     });
 }
 pub(super) fn compact(s: Size<Pixels>) -> bool {
@@ -105,7 +109,9 @@ impl Atlas {
     ) -> Stateful<Div> {
         let p = colors(self.dark);
         let label = label.into();
-        let filled = matches!(cmd,Review|Run|Live|Clean(false) if self.panel.is_none() || matches!(cmd,Review|Run));
+        let filled = matches!(cmd, CloseHide)
+            || matches!(cmd, Review | Run | Live | Clean(false)
+                if self.panel.is_none() || matches!(cmd, Review | Run));
         let active = matches!(cmd,Pin if self.pinned) || matches!(cmd,Base if self.base.is_some());
         let disabled = match cmd {
             Review | Run => !self.can_review(),
@@ -173,7 +179,7 @@ impl Atlas {
                     .child(bold("RAM Atlas", 14., p.ink).font_family("Segoe UI")),
             )
             .child(spacer());
-        if !mini && self.view != View::Overview {
+        if !mini && self.view != View::Overview && !self.settings_open {
             body = body.child(
                 div()
                     .id("searchbox")
@@ -199,9 +205,9 @@ impl Atlas {
                 "切换浅色或深色",
                 cx,
             ));
-            if self.tray.is_some() {
-                body = body.child(self.btn("tray", Tray, "\u{e896}", "", "隐藏到系统托盘", cx));
-            }
+        }
+        if self.tray_ready() {
+            body = body.child(self.btn("tray", Tray, "\u{e896}", "", "隐藏到系统托盘", cx));
         }
         body = body
             .child(self.btn(
@@ -236,7 +242,11 @@ impl Atlas {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = colors(self.dark);
-        let selected = matches!(cmd,Nav(v) if self.view==v);
+        let selected = match cmd {
+            Nav(v) => !self.settings_open && self.view == v,
+            Settings => self.settings_open,
+            _ => false,
+        };
         row()
             .id(id)
             .relative()
@@ -345,7 +355,7 @@ impl Atlas {
                     cx,
                 ));
             }
-            if !heavy {
+            if !heavy || self.paused {
                 bar = bar.child(self.btn(
                     "pause",
                     Pause,
@@ -432,7 +442,7 @@ impl Atlas {
             "定时清理".into()
         }
     }
-    fn footer(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn footer(&self, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let offline = self.live.is_some();
         let heavy = self.view.files() || self.view.physical();
@@ -445,10 +455,10 @@ impl Atlas {
         };
         let status = if offline {
             "只读快照".into()
-        } else if heavy {
-            "手动扫描".into()
         } else if self.paused {
             "已暂停".into()
+        } else if heavy {
+            "手动扫描".into()
         } else {
             format!("实时 · {} 秒", self.interval)
         };
@@ -717,8 +727,31 @@ impl Atlas {
         let key = e.keystroke.key.as_str();
         if self.panel.is_some() {
             if key == "escape" {
-                self.command(Close, w, cx);
+                if self.panel == Some(Panel::Font) && !self.font_query.is_empty() {
+                    self.font_query.clear();
+                    self.font_search.update(cx, |s, cx| s.set_value("", w, cx));
+                } else {
+                    self.command(Close, w, cx);
+                }
                 cx.stop_propagation();
+            }
+            return;
+        }
+        if self.settings_open {
+            match (e.keystroke.modifiers.control, key) {
+                (true, "f") => {
+                    self.settings_search.update(cx, |s, cx| s.focus(w, cx));
+                    cx.stop_propagation();
+                }
+                (_, "escape") => {
+                    if self.settings_query.is_empty() {
+                        self.command(Close, w, cx);
+                    } else {
+                        self.command(ClearSettingsSearch, w, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                _ => {}
             }
             return;
         }
@@ -752,6 +785,7 @@ impl Render for Atlas {
         let s = w.viewport_size();
         let mini = compact(s);
         let narrow = self.collapsed || s.width < px(1040.);
+        let font = prefs::resolve_font(&self.prefs, &self.fonts).to_string();
         let mut root = column()
             .relative()
             .size_full()
@@ -760,18 +794,42 @@ impl Render for Atlas {
             .capture_key_down(cx.listener(Self::keys))
             .on_drop(cx.listener(|a, paths: &ExternalPaths, _, cx| {
                 if a.panel.is_none()
+                    && !a.settings_open
                     && let Some(p) = paths.paths().first()
                 {
                     a.open(Some(p.clone()));
                     cx.notify();
                 }
             }))
-            .font_family("Microsoft YaHei UI")
+            .font_family(font)
             .text_size(px(14.))
             .text_color(p.ink)
             .bg(Rgba { a: 0.91, ..p.body })
             .child(self.titlebar(mini, s, cx));
-        if mini {
+        if self.settings_open {
+            if mini {
+                root = root.child(self.settings_page(s, true, cx));
+            } else {
+                let nav = div()
+                    .overflow_y_scrollbar()
+                    .id("nav-scroll")
+                    .w(px(if narrow { 60. } else { 186. }))
+                    .h_full()
+                    .flex_none()
+                    .child(
+                        self.sidebar(narrow, cx)
+                            .h((s.height - px(53.)).max(px(509.))),
+                    );
+                root = root.child(
+                    row()
+                        .min_h_0()
+                        .w_full()
+                        .flex_1()
+                        .child(nav)
+                        .child(self.settings_page(s, false, cx)),
+                );
+            }
+        } else if mini {
             root = root.child(self.small_view(cx));
         } else {
             let mut content = column()
@@ -804,11 +862,16 @@ impl Render for Atlas {
                 );
             } else {
                 if self.view == View::Processes {
-                    if s.height >= px(500.) && s.width >= px(862.) {
+                    let show_ribbon = match self.prefs.ribbon {
+                        RibbonMode::Always => true,
+                        RibbonMode::Hidden => false,
+                        RibbonMode::Auto => s.height >= px(500.) && s.width >= px(862.),
+                    };
+                    if show_ribbon {
                         content = content
                             .child(graphs::ribbon(&self.snap, self.dark))
                             .child(div().h(px(12.)).flex_none());
-                    } else {
+                    } else if self.prefs.ribbon == RibbonMode::Auto {
                         let sys = &self.snap.system;
                         content = content.child(
                             text(
@@ -858,7 +921,13 @@ impl Render for Atlas {
                                     .h((s.height - px(53.)).max(px(509.))),
                             ),
                     )
-                    .child(content.child(self.footer(cx))),
+                    .child(motion::enter(
+                        (
+                            "main-content-enter",
+                            self.view as usize * 2 + usize::from(self.live.is_some()),
+                        ),
+                        content.child(self.footer(cx)),
+                    )),
             );
         }
         if let Some(panel) = self.panel {

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accent;
 mod actions;
 mod core;
 mod files;
@@ -8,12 +9,15 @@ mod grid;
 mod icons;
 mod maintenance;
 mod modal;
+mod motion;
 mod model;
 mod physical;
+mod prefs;
 #[cfg(feature = "preview")]
 mod preview;
 #[cfg(test)]
 mod roundtrip;
+mod settings;
 mod shell;
 mod snapshot;
 mod timer;
@@ -31,6 +35,7 @@ use gpui_kit::{
 };
 use maintenance::Action as CleanOp;
 use model::{BATCH, Cell, Table, View, number, size as bytes};
+use prefs::Prefs;
 use snapshot::{Snapshot, Timed, local_time, now};
 use std::{
     path::PathBuf,
@@ -40,14 +45,15 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tray::{Tray, TrayAction};
+use tray::{HotkeyState, Tray, TrayAction};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Panel {
-    Settings,
     Clean,
     Confirm,
     Report,
+    Font,
+    Close,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Cmd {
@@ -63,13 +69,31 @@ enum Cmd {
     Mini,
     Pin,
     Tray,
+    Settings,
+    SettingsSection(settings::Section),
+    Set(prefs::Change),
+    ApplyAccent,
+    SettingsConfirm(settings::Confirm),
+    SettingsCancel,
+    ClearSettingsSearch,
+    OpenFontPicker,
+    ReconnectTray,
+    RetryHotkey,
+    RelaunchAdmin,
+    ExportSettings,
+    ImportSettings,
+    ResetSettings,
+    OpenConfigFolder,
+    CopyDiagnostics,
+    OpenLink(prefs::Link),
     Base,
     Clean(bool),
-    Settings,
     Close,
+    CloseHide,
+    CloseExit,
+    ToggleCloseRemember,
     Toggle(usize),
     Minutes(u32),
-    Interval(u64),
     Review,
     Run,
     Stop,
@@ -86,6 +110,8 @@ enum Output {
     Opened(Snapshot, PathBuf),
     Cleaned(timer::Outcome),
     Saved(PathBuf),
+    SettingsExported(PathBuf),
+    SettingsImported(Prefs),
     Cancelled,
 }
 type TaskResult = Result<Output, String>;
@@ -97,6 +123,28 @@ struct Atlas {
     pinned: bool,
     admin: bool,
     tray: Option<Tray>,
+    prefs: Prefs,
+    fonts: Vec<String>,
+    system_dark: bool,
+    headless: bool,
+    settings_open: bool,
+    settings_section: settings::Section,
+    settings_query: String,
+    settings_search: Entity<InputState>,
+    settings_confirm: Option<settings::Confirm>,
+    settings_error: Option<String>,
+    font_search: Entity<InputState>,
+    font_query: String,
+    accent_input: Entity<InputState>,
+    accent_error: Option<String>,
+    last_hotkey: Option<HotkeyState>,
+    hidden: bool,
+    close_remember: bool,
+    notifications: bool,
+    hide_notice_shown: bool,
+    quitting: bool,
+    last_tray_ready: bool,
+    tray_lost: Option<Instant>,
     focus: FocusHandle,
     search: Entity<InputState>,
     minutes: Entity<InputState>,
@@ -130,12 +178,38 @@ struct Atlas {
     report: String,
 }
 impl Atlas {
-    fn new(window: &mut Window, cx: &mut Context<Self>, preview: bool) -> Self {
-        let dark = matches!(
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        headless: bool,
+        start_hidden: bool,
+    ) -> Self {
+        let (mut prefs, settings_error) = if headless {
+            (Prefs::default(), None)
+        } else {
+            match prefs::load() {
+                Ok(prefs) => (prefs, None),
+                Err(e) => (Prefs::default(), Some(e)),
+            }
+        };
+        prefs.sanitize();
+        if !headless {
+            prefs.auto_start = prefs::auto_start_enabled();
+        }
+        let system_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        shell::theme(dark, cx);
+        let dark = match prefs.theme {
+            prefs::ThemePref::System => system_dark,
+            prefs::ThemePref::Light => false,
+            prefs::ThemePref::Dark => true,
+        };
+        let installed_fonts = cx.text_system().all_font_names();
+        let fonts = prefs::font_choices(&installed_fonts);
+        accent::set_base(prefs.accent_base());
+        shell::theme(dark, prefs::resolve_font(&prefs, &fonts), cx);
+        model::set_unit_style(prefs.units);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("RAM Atlas");
@@ -150,7 +224,20 @@ impl Atlas {
             InputState::new(window, cx)
                 .validate(|s, _| s.len() <= 4 && s.bytes().all(|n| n.is_ascii_digit()))
         });
+        let settings_search = cx.new(|cx| {
+            // Escape is handled by the root key handler in settings mode so
+            // the first press clears the query and the next one returns to
+            // the previous page (rather than being swallowed by the input).
+            InputState::new(window, cx).placeholder("搜索设置")
+        });
+        let font_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索字体")
+        });
+        let accent_input = cx.new(|cx| InputState::new(window, cx).placeholder("#4F8EF7"));
         minutes.update(cx, |s, cx| s.set_value("15", window, cx));
+        accent_input.update(cx, |s, cx| {
+            s.set_value(prefs.accent_color.clone(), window, cx)
+        });
         cx.subscribe(&search, |this, field, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.query = field.read(cx).value().to_string();
@@ -173,6 +260,46 @@ impl Atlas {
             }
         })
         .detach();
+        cx.subscribe(&settings_search, |this, field, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.settings_query = field.read(cx).value().to_string();
+                this.settings_confirm = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&font_search, |this, field, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.font_query = field.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&accent_input, window, |this, _, ev: &InputEvent, w, cx| {
+            match ev {
+                InputEvent::Change => this.accent_error = None,
+                InputEvent::PressEnter { .. } => this.command(Cmd::ApplyAccent, w, cx),
+                _ => {}
+            }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            let system_dark = matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            );
+            this.system_dark = system_dark;
+            if this.prefs.theme == prefs::ThemePref::System && this.dark != system_dark {
+                this.dark = system_dark;
+                shell::theme(
+                    system_dark,
+                    prefs::resolve_font(&this.prefs, &this.fonts),
+                    cx,
+                );
+                cx.notify();
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -184,17 +311,45 @@ impl Atlas {
             }
         })
         .detach();
-        let view = View::Processes;
+        let view = prefs.start_view;
+        let tray = if headless { None } else { Tray::spawn() };
+        let last_tray_ready = tray.as_ref().is_some_and(Tray::available);
+        let collapsed = prefs.sidebar_collapsed;
+        let pinned = prefs.pinned;
+        let interval = prefs.interval;
+        let notifications = prefs.notify;
         let mut atlas = Self {
             logo: Arc::new(gpui_kit::Image::from_bytes(
                 ImageFormat::Ico,
                 include_bytes!(concat!(env!("OUT_DIR"), "/atlas.ico")).to_vec(),
             )),
             dark,
-            collapsed: false,
-            pinned: false,
+            collapsed,
+            pinned,
             admin: core::elevated(),
-            tray: if preview { None } else { Tray::spawn() },
+            tray,
+            prefs,
+            fonts,
+            system_dark,
+            headless,
+            settings_open: false,
+            settings_section: settings::Section::default(),
+            settings_query: String::new(),
+            settings_search,
+            settings_confirm: None,
+            settings_error,
+            font_search,
+            font_query: String::new(),
+            accent_input,
+            accent_error: None,
+            last_hotkey: None,
+            hidden: start_hidden,
+            close_remember: false,
+            notifications,
+            hide_notice_shown: false,
+            quitting: false,
+            last_tray_ready,
+            tray_lost: None,
             focus,
             search,
             minutes,
@@ -213,7 +368,7 @@ impl Atlas {
             base: None,
             live: None,
             paused: false,
-            interval: 1,
+            interval,
             sampled: Instant::now(),
             job: None,
             pending_scan: false,
@@ -228,6 +383,11 @@ impl Atlas {
             report: String::new(),
         };
         atlas.sample();
+        atlas.prepare_start();
+        atlas.sync_tray(window);
+        if pinned {
+            tray::topmost(window, true);
+        }
         atlas
     }
 }
@@ -236,6 +396,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
+            gpui_kit::component::set_locale("zh-CN");
             icons::detect(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -243,8 +404,11 @@ fn main() {
                 }
             })
             .detach();
-            let check = std::env::args_os().nth(1).is_some_and(|s| s == "--check");
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            let check = args.iter().any(|arg| arg == "--check");
+            let start_hidden = args.iter().any(|arg| arg == "--hidden");
             let preview = cfg!(feature = "preview") && std::env::var_os("ATLAS_PREVIEW").is_some();
+            let hidden = !check && !preview && start_hidden;
             let mut dims = size(px(1260.), px(802.));
             if !preview && let Some(d) = cx.primary_display() {
                 let screen = d.bounds().size;
@@ -255,15 +419,28 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, dims, cx))),
                 window_background: WindowBackgroundAppearance::MicaBackdrop,
                 window_min_size: Some(size(px(424.), px(424.))),
-                show: !preview && !check,
-                focus: !preview && !check,
+                show: !preview && !check && !hidden,
+                focus: !preview && !check && !hidden,
                 ..TitleBar::window_options()
             };
             let result = gpui_kit::open_window(options, cx, |w, cx| {
-                cx.new(|cx| Atlas::new(w, cx, preview || check))
+                cx.new(|cx| Atlas::new(w, cx, preview || check, hidden))
             });
             match result {
                 Ok((_handle, _entity)) => {
+                    if !check && !preview {
+                        // Let the close button hide to the tray instead of
+                        // quitting. Tray Exit removes the window directly and
+                        // bypasses this callback.
+                        let weak = _entity.downgrade();
+                        let _ = _handle.update(cx, |_, window, cx| {
+                            window.on_window_should_close(cx, move |w, cx| {
+                                weak.upgrade().is_none_or(|view| {
+                                    view.update(cx, |atlas, cx| atlas.close_requested(w, cx))
+                                })
+                            });
+                        });
+                    }
                     if check {
                         let ready = _handle
                             .update(cx, |_, w, cx| {

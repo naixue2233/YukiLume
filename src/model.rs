@@ -3,14 +3,19 @@ use crate::{
     physical::{self, LISTS, USES},
     snapshot::{Snapshot, atomic_write},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     io::{self, Write},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering as AtomicOrdering},
+    },
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum View {
     #[default]
     Overview,
@@ -23,6 +28,16 @@ pub enum View {
     Details,
 }
 impl View {
+    pub const ALL: [Self; 8] = [
+        Self::Processes,
+        Self::Overview,
+        Self::Priority,
+        Self::Usage,
+        Self::Pages,
+        Self::Ranges,
+        Self::Files,
+        Self::Details,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "内存概览",
@@ -53,24 +68,78 @@ impl View {
 pub fn fraction(value: u64, total: u64) -> f32 {
     (value as f64 / total.max(1) as f64).clamp(0., 1.) as f32
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitStyle {
+    /// 1024-based units with IEC names (KiB, MiB, GiB).
+    #[default]
+    Iec,
+    /// 1024-based units with the familiar Windows names (KB, MB, GB).
+    Traditional,
+    /// 1000-based decimal units (KB, MB, GB).
+    Si,
+}
+
+static UNIT_STYLE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_unit_style(style: UnitStyle) {
+    let value = match style {
+        UnitStyle::Iec => 0,
+        UnitStyle::Traditional => 1,
+        UnitStyle::Si => 2,
+    };
+    UNIT_STYLE.store(value, AtomicOrdering::Relaxed);
+}
+
+pub fn unit_style() -> UnitStyle {
+    match UNIT_STYLE.load(AtomicOrdering::Relaxed) {
+        1 => UnitStyle::Traditional,
+        2 => UnitStyle::Si,
+        _ => UnitStyle::Iec,
+    }
+}
+
 pub fn size(n: u64) -> String {
+    size_in(n, unit_style())
+}
+
+pub fn size_in(n: u64, style: UnitStyle) -> String {
     if n == 0 {
         return "0 B".into();
     }
     let mut val = n as f64;
     let mut unit = 0;
-    while val >= 1024. && unit < 4 {
-        val /= 1024.;
+    let base = if style == UnitStyle::Si { 1000. } else { 1024. };
+    while val >= base && unit < 4 {
+        val /= base;
         unit += 1;
     }
-    let u = ["B", "KiB", "MiB", "GiB", "TiB"][unit];
-    if unit <= 1 {
+    let u = match style {
+        UnitStyle::Iec => ["B", "KiB", "MiB", "GiB", "TiB"][unit],
+        UnitStyle::Traditional | UnitStyle::Si => ["B", "KB", "MB", "GB", "TB"][unit],
+    };
+    if unit <= 1 || style == UnitStyle::Si {
+        if unit >= 2 {
+            return format!("{val:.1} {u}");
+        }
         format!("{val:.0} {u}")
     } else if unit == 2 {
         format!("{val:.1} {u}")
     } else {
         format!("{val:.2} {u}")
     }
+}
+
+/// Applies the "hide system processes" preference to an already sorted
+/// process-table order. Session 0 contains Windows' own services and kernel
+/// processes; keeping this as a post-filter preserves row indices for every
+/// other table and selection path.
+pub fn visible_processes(order: Vec<usize>, processes: &[crate::core::Process]) -> Vec<usize> {
+    order
+        .into_iter()
+        .filter(|&id| processes.get(id).is_some_and(|p| p.session != 0))
+        .collect()
 }
 pub fn number(n: u64) -> String {
     let s = n.to_string();
@@ -500,5 +569,40 @@ mod tests {
         let mut v = vec![];
         csv_text(&mut v, " =cmd,\"x\"").unwrap();
         assert_eq!(String::from_utf8(v).unwrap(), "\"' =cmd,\"\"x\"\"\"");
+    }
+    #[test]
+    fn byte_units_follow_selected_style() {
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(size_in(0, UnitStyle::Iec), "0 B");
+        assert_eq!(size_in(1023, UnitStyle::Iec), "1023 B");
+        assert_eq!(size_in(1024, UnitStyle::Iec), "1 KiB");
+        assert_eq!(size_in(3 * gib / 2, UnitStyle::Iec), "1.50 GiB");
+        assert_eq!(size_in(3 * gib / 2, UnitStyle::Traditional), "1.50 GB");
+        assert_eq!(size_in(3 * gib / 2, UnitStyle::Si), "1.6 GB");
+        assert_eq!(size_in(16 * gib, UnitStyle::Si), "17.2 GB");
+        assert_eq!(size_in(512 * 1024 * 1024, UnitStyle::Traditional), "512.0 MB");
+        assert_eq!(size_in(512 * 1024 * 1024, UnitStyle::Si), "536.9 MB");
+    }
+    #[test]
+    fn hidden_system_processes_keep_row_indices() {
+        use crate::core::Process;
+        let processes: Vec<Process> = [
+            (1, 0, "System"),
+            (2, 1, "app"),
+            (3, 0, "Registry"),
+            (4, 2, "other"),
+        ]
+        .into_iter()
+        .map(|(pid, session, name)| Process {
+            pid,
+            name: name.into(),
+            session,
+            ..Default::default()
+        })
+        .collect();
+        assert_eq!(
+            visible_processes(vec![3, 0, 2, 1], &processes),
+            [3, 1]
+        );
     }
 }
