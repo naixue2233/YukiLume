@@ -4,7 +4,7 @@ RAM Atlas 是一款用 Rust 和 GPUI Kit 编写的 Windows 内存分析工具。
 
 > [**ram-atlas**](https://github.com/naixue2233/ram-atlas) 目前还在初版阶段。欢迎通过 [Issues](https://github.com/naixue2233/ram-atlas/issues) 反馈问题或提出建议，也欢迎提交 [PR](https://github.com/naixue2233/ram-atlas/pulls) 一起改进项目！
 
-**Windows 10 / 11 x64** · [快速开始](#快速开始) · [设置](#设置) · [动效](#动效) · [排查内存增长](#排查内存增长) · [定时清理](#定时清理) · [构建与测试](#构建与测试)
+**Windows 10 / 11 x64** · [下载](https://github.com/naixue2233/ram-atlas/releases) · [快速开始](#快速开始) · [设置](#设置) · [动效](#动效) · [排查内存增长](#排查内存增长) · [定时清理](#定时清理) · [构建与测试](#构建与测试)
 
 ![内存概览，展示两分钟内的物理内存趋势、页面分布、提交量和进程工作集排行](docs/images/overview.png)
 
@@ -12,7 +12,7 @@ RAM Atlas 是一款用 Rust 和 GPUI Kit 编写的 Windows 内存分析工具。
 
 ## 快速开始
 
-已有可执行文件时，双击 `RAM-Atlas-GPUI.exe` 即可运行。使用仓库源码时，请先按[构建与测试](#构建与测试)生成 `ramatlas.exe`。程序无需安装驱动或后台服务。
+从 [Releases](https://github.com/naixue2233/ram-atlas/releases) 下载最新 `RAM-Atlas-GPUI.exe` 或 `RAM-Atlas-<版本>-win-x64.zip`，解压后双击 `RAM-Atlas-GPUI.exe` 即可运行。使用仓库源码时，请先按[构建与测试](#构建与测试)生成 `ramatlas.exe`（发布时重命名为 `RAM-Atlas-GPUI.exe`）。程序无需安装驱动或后台服务。
 
 - **日常监控**可直接使用普通权限。默认启动页为「进程」，可在「设置 → 启动与后台 → 启动页面」改为任意视图；「内存概览」展示最近两分钟走势，也可将窗口切换为迷你模式并置顶。点击标题栏的托盘按钮会直接收起窗口；点击关闭按钮或按 `Alt+F4` 时默认询问「收起到托盘」还是「直接退出」，并可勾选「记住我的选择，下次不再询问」；之后可在「设置 → 启动与后台 → 关闭窗口时」改为每次询问、始终隐藏或始终退出。
 - **完整物理页扫描和系统清理**通常需要管理员权限。可在「设置 → 权限与扫描」查看当前权限，点击「以管理员身份重新启动…」通过 Windows 授权窗口提权（程序不会自动提权），或退出后右键选择「以管理员身份运行」。
