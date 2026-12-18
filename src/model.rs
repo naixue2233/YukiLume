@@ -1,0 +1,504 @@
+use crate::{
+    core::Sample,
+    physical::{self, LISTS, USES},
+    snapshot::{Snapshot, atomic_write},
+};
+use std::{
+    cmp::Ordering,
+    io::{self, Write},
+    path::Path,
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum View {
+    #[default]
+    Overview,
+    Processes,
+    Priority,
+    Usage,
+    Pages,
+    Ranges,
+    Files,
+    Details,
+}
+impl View {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "内存概览",
+            Self::Processes => "进程",
+            Self::Priority => "备用优先级",
+            Self::Usage => "用途统计",
+            Self::Pages => "物理页",
+            Self::Ranges => "物理范围",
+            Self::Files => "文件汇总",
+            Self::Details => "映射明细",
+        }
+    }
+    pub fn physical(self) -> bool {
+        matches!(self, Self::Usage | Self::Pages | Self::Ranges)
+    }
+    pub fn files(self) -> bool {
+        matches!(self, Self::Files | Self::Details)
+    }
+    pub fn sort(self) -> (usize, bool) {
+        match self {
+            Self::Processes => (2, true),
+            Self::Files | Self::Usage => (1, true),
+            Self::Details => (3, true),
+            _ => (0, false),
+        }
+    }
+}
+pub fn fraction(value: u64, total: u64) -> f32 {
+    (value as f64 / total.max(1) as f64).clamp(0., 1.) as f32
+}
+pub fn size(n: u64) -> String {
+    if n == 0 {
+        return "0 B".into();
+    }
+    let mut val = n as f64;
+    let mut unit = 0;
+    while val >= 1024. && unit < 4 {
+        val /= 1024.;
+        unit += 1;
+    }
+    let u = ["B", "KiB", "MiB", "GiB", "TiB"][unit];
+    if unit <= 1 {
+        format!("{val:.0} {u}")
+    } else if unit == 2 {
+        format!("{val:.1} {u}")
+    } else {
+        format!("{val:.2} {u}")
+    }
+}
+pub fn number(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',')
+        }
+        out.push(c)
+    }
+    out
+}
+#[derive(Clone)]
+pub enum Cell {
+    Text(Arc<str>),
+    Bytes(u64),
+    Count(u64),
+    Address(u64),
+    Ratio(f32),
+    Change(i128),
+    Missing,
+}
+use Cell::*;
+impl Cell {
+    fn text(s: &str) -> Self {
+        Text(s.into())
+    }
+    pub fn display(&self) -> String {
+        match self {
+            Text(s) => s.to_string(),
+            Bytes(n) => size(*n),
+            Count(n) => number(*n),
+            Address(a) => format!("0x{a:010X}"),
+            Ratio(r) => format!("{:.1}%", r * 100.),
+            Change(n) => format!(
+                "{}{}",
+                if *n > 0 {
+                    "+"
+                } else if *n < 0 {
+                    "−"
+                } else {
+                    ""
+                },
+                size(n.unsigned_abs() as u64)
+            ),
+            Missing => "—".into(),
+        }
+    }
+    pub fn raw(&self) -> String {
+        match self {
+            Bytes(n) | Count(n) => n.to_string(),
+            Change(n) => n.to_string(),
+            Missing => String::new(),
+            _ => self.display(),
+        }
+    }
+    fn cmp(&self, b: &Self) -> Ordering {
+        match (self, b) {
+            (Text(a), Text(b)) => a.cmp(b),
+            (Bytes(a), Bytes(b)) | (Count(a), Count(b)) | (Address(a), Address(b)) => a.cmp(b),
+            (Ratio(a), Ratio(b)) => a.total_cmp(b),
+            (Change(a), Change(b)) => a.cmp(b),
+            (Missing, Missing) => Ordering::Equal,
+            (Missing, _) => Ordering::Less,
+            (_, Missing) => Ordering::Greater,
+            _ => Ordering::Equal,
+        }
+    }
+}
+#[derive(Clone, Default)]
+pub struct Table {
+    pub headers: Vec<(&'static str, f32)>,
+    pub rows: Vec<Vec<Cell>>,
+    pub search: Vec<String>,
+}
+pub const BATCH: usize = 512;
+pub fn page_at(p: &physical::Physical, address: u64) -> Option<usize> {
+    let mut offset = 0;
+    for r in &p.ranges {
+        if address >= r.start && address - r.start < r.pages * p.page_size {
+            return Some((offset + (address - r.start) / p.page_size) as usize);
+        }
+        offset += r.pages;
+    }
+    None
+}
+impl Table {
+    fn push(&mut self, row: Vec<Cell>, search: String) {
+        debug_assert_eq!(row.len(), self.headers.len());
+        self.search.push(search.to_lowercase());
+        self.rows.push(row);
+    }
+    pub fn build(view: View, snap: &Snapshot, base: Option<&Sample>, batch: usize) -> Self {
+        let mut t = Self::default();
+        let sys = &snap.system;
+        let text = Cell::text;
+        match view {
+            View::Overview => {
+                t.headers = vec![("项目", 180.), ("大小", 150.)];
+                for (name, n) in [
+                    ("物理总量", sys.total),
+                    ("已用", sys.total.saturating_sub(sys.available)),
+                    ("可用", sys.available),
+                    ("系统缓存", sys.cache),
+                    ("已提交", sys.commit),
+                    ("提交上限", sys.commit_limit),
+                    ("提交峰值", sys.commit_peak),
+                    ("分页池", sys.paged_pool),
+                    ("非分页池", sys.nonpaged_pool),
+                ] {
+                    t.push(vec![text(name), Bytes(n)], name.into());
+                }
+                if let Some(l) = &sys.lists {
+                    for (name, n) in [
+                        ("备用", l.standby_total()),
+                        ("空闲", l.free),
+                        ("已清零", l.zeroed),
+                        ("已修改", l.modified),
+                        ("修改未写回", l.modified_no_write),
+                        ("坏页", l.bad),
+                    ] {
+                        t.push(vec![text(name), Bytes(n)], name.into());
+                    }
+                }
+            }
+            View::Processes => {
+                t.headers = vec![
+                    ("进程名", 188.),
+                    ("PID", 80.),
+                    ("工作集", 116.),
+                    ("私有工作集", 118.),
+                    ("私有提交", 116.),
+                    ("工作集峰值", 120.),
+                    ("缺页次数", 114.),
+                    ("线程", 76.),
+                    ("句柄", 82.),
+                    ("会话", 74.),
+                ];
+                if base.is_some() {
+                    t.headers.insert(3, ("工作集变化", 132.));
+                }
+                let previous: std::collections::HashMap<_, _> = base
+                    .into_iter()
+                    .flat_map(|s| s.processes.iter())
+                    .map(|p| ((p.pid, p.started), p.working_set))
+                    .collect();
+                for p in &sys.processes {
+                    let mut row = vec![
+                        text(&p.name),
+                        Count(p.pid as u64),
+                        Bytes(p.working_set),
+                        Bytes(p.private_ws),
+                        Bytes(p.private_commit),
+                        Bytes(p.peak_ws),
+                        Count(p.faults as u64),
+                        Count(p.threads as u64),
+                        Count(p.handles as u64),
+                        Count(p.session as u64),
+                    ];
+                    if base.is_some() {
+                        row.insert(
+                            3,
+                            previous.get(&(p.pid, p.started)).map_or(Missing, |old| {
+                                Change(p.working_set as i128 - *old as i128)
+                            }),
+                        );
+                    }
+                    t.push(row, format!("{} {}", p.name, p.pid));
+                }
+            }
+            View::Priority => {
+                t.headers = vec![
+                    ("优先级", 134.),
+                    ("备用内存", 155.),
+                    ("备用占比", 150.),
+                    ("页数", 136.),
+                    ("累计再利用", 158.),
+                ];
+                if let Some(l) = &sys.lists {
+                    for i in 0..8 {
+                        let value = l.standby[i];
+                        t.push(
+                            vec![
+                                text(&format!("P{i}")),
+                                Bytes(value),
+                                Ratio(fraction(value, l.standby_total())),
+                                Count(value / sys.page_size.max(1)),
+                                Bytes(l.repurposed[i]),
+                            ],
+                            format!("P{i}"),
+                        );
+                    }
+                }
+            }
+            View::Usage | View::Ranges | View::Pages => {
+                let Some(scan) = &snap.physical else { return t };
+                let p = &scan.data;
+                if view == View::Ranges {
+                    t.headers = vec![
+                        ("起始物理地址", 175.),
+                        ("结束地址（含）", 176.),
+                        ("大小", 136.),
+                        ("页面数", 125.),
+                        ("占比", 128.),
+                    ];
+                    let total: u64 = p.ranges.iter().map(|r| r.pages).sum();
+                    for r in &p.ranges {
+                        let len = r.pages * p.page_size;
+                        let end = r.start + len - 1;
+                        t.push(
+                            vec![
+                                Address(r.start),
+                                Address(end),
+                                Bytes(len),
+                                Count(r.pages),
+                                Ratio(fraction(r.pages, total)),
+                            ],
+                            format!("{:X} {end:X}", r.start),
+                        );
+                    }
+                } else if !p.pages.is_empty() && view == View::Usage {
+                    t.headers = vec![("用途", 154.), ("合计", 118.), ("占比", 100.)];
+                    const ORDER: [usize; 8] = [6, 2, 3, 4, 7, 0, 1, 5];
+                    for i in ORDER {
+                        t.headers.push((LISTS[i], if i == 4 { 128. } else { 110. }));
+                    }
+                    for (name, counts) in USES.iter().zip(p.counts.iter()) {
+                        let n = counts.iter().sum::<u64>();
+                        if n == 0 {
+                            continue;
+                        }
+                        let mut row = vec![
+                            text(name),
+                            Bytes(n * p.page_size),
+                            Ratio(fraction(n, p.pages.len() as u64)),
+                        ];
+                        for i in ORDER {
+                            row.push(Bytes(counts[i] * p.page_size));
+                        }
+                        t.push(row, name.to_string());
+                    }
+                } else if view == View::Pages {
+                    t.headers = vec![
+                        ("物理地址", 178.),
+                        ("页框号 PFN", 150.),
+                        ("用途", 190.),
+                        ("页面状态", 148.),
+                        ("大小", 94.),
+                    ];
+                    let start = batch * BATCH;
+                    for (i, &code) in p.pages.iter().enumerate().skip(start).take(BATCH) {
+                        let Some(addr) = p.address(i) else { continue };
+                        let usage = USES[physical::usage(code)];
+                        let list = LISTS[physical::list(code)];
+                        t.push(
+                            vec![
+                                Address(addr),
+                                Count(addr / p.page_size),
+                                text(usage),
+                                text(list),
+                                Bytes(p.page_size),
+                            ],
+                            format!("{addr:010x} {usage} {list}"),
+                        );
+                    }
+                }
+            }
+            View::Files | View::Details => {
+                let Some(scan) = &snap.files else { return t };
+                if view == View::Files {
+                    t.headers = vec![
+                        ("文件", 219.),
+                        ("驻留", 125.),
+                        ("已提交映射", 125.),
+                        ("可共享驻留", 125.),
+                        ("进程数", 94.),
+                        ("路径", 460.),
+                    ];
+                    for f in &scan.data.files {
+                        let name = f.path.rsplit('\\').next().unwrap_or(&f.path);
+                        t.push(
+                            vec![
+                                text(name),
+                                Bytes(f.resident),
+                                Bytes(f.mapped),
+                                Bytes(f.shared),
+                                Count(f.processes.len() as u64),
+                                text(&f.path),
+                            ],
+                            f.path.clone(),
+                        );
+                    }
+                } else {
+                    t.headers = vec![
+                        ("文件", 180.),
+                        ("进程", 168.),
+                        ("PID", 80.),
+                        ("驻留", 116.),
+                        ("已提交映射", 122.),
+                        ("可共享驻留", 120.),
+                        ("视图数", 86.),
+                        ("类型", 80.),
+                        ("路径", 448.),
+                    ];
+                    for f in &scan.data.files {
+                        let name = text(f.path.rsplit('\\').next().unwrap_or(&f.path));
+                        let path = text(&f.path);
+                        for m in &f.processes {
+                            t.push(
+                                vec![
+                                    name.clone(),
+                                    text(&m.name),
+                                    Count(m.pid as u64),
+                                    Bytes(m.resident),
+                                    Bytes(m.mapped),
+                                    Bytes(m.shared),
+                                    Count(m.views as u64),
+                                    text(if m.image { "映像" } else { "数据" }),
+                                    path.clone(),
+                                ],
+                                format!("{} {} {}", f.path, m.name, m.pid),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        t
+    }
+    pub fn order(&self, search: &str, sort: (usize, bool), exact: Option<&str>) -> Vec<usize> {
+        let q = search.trim().to_lowercase();
+        let terms: Vec<_> = q.split_whitespace().collect();
+        let mut order: Vec<_> = (0..self.rows.len())
+            .filter(|&i| {
+                terms.iter().all(|part| self.search[i].contains(*part))
+                    && exact.is_none_or(
+                        |path| matches!(self.rows[i].last(),Some(Text(p)) if p.as_ref()==path),
+                    )
+            })
+            .collect();
+        if sort.0 < self.headers.len() {
+            order.sort_by(|&a, &b| {
+                let cmp = self.rows[a][sort.0].cmp(&self.rows[b][sort.0]);
+                if sort.1 { cmp.reverse() } else { cmp }
+            });
+        }
+        order
+    }
+    pub fn export(&self, indices: &[usize], path: &Path) -> io::Result<()> {
+        atomic_write(path, |w| {
+            w.write_all(b"\xef\xbb\xbf")?;
+            for (i, (name, _)) in self.headers.iter().enumerate() {
+                if i != 0 {
+                    write!(w, ",")?;
+                }
+                let suffix = if self
+                    .rows
+                    .iter()
+                    .take(64)
+                    .any(|r| matches!(r[i], Bytes(_) | Change(_)))
+                    || *name == "工作集变化"
+                {
+                    " (B)"
+                } else {
+                    ""
+                };
+                write!(w, "{name}{suffix}")?;
+            }
+            write!(w, "\r\n")?;
+            for &index in indices {
+                for (i, c) in self.rows[index].iter().enumerate() {
+                    if i != 0 {
+                        write!(w, ",")?;
+                    }
+                    let raw = c.raw();
+                    if matches!(c, Text(_)) {
+                        csv_text(w, &raw)?
+                    } else {
+                        write!(w, "{raw}")?
+                    }
+                }
+                write!(w, "\r\n")?;
+            }
+            Ok(())
+        })
+    }
+}
+fn csv_text(w: &mut dyn Write, value: &str) -> io::Result<()> {
+    let guard = if value.trim_start().starts_with(['=', '+', '-', '@'])
+        || value.starts_with(['\t', '\r', '\n'])
+    {
+        "'"
+    } else {
+        ""
+    };
+    write!(w, "\"{guard}{}\"", value.replace('"', "\"\""))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filter_sort_and_pid_reuse() {
+        use crate::core::Process;
+        let mut snap = Snapshot::default();
+        let mut base = Sample::default();
+        for (pid, n) in [(7, 11), (8, 20)] {
+            base.processes.push(Process {
+                name: "测试A".into(),
+                pid,
+                working_set: n,
+                started: 123,
+                ..Default::default()
+            });
+        }
+        let mut current = base.clone();
+        current.processes[1].started += 1;
+        current.processes[0].working_set += 3;
+        snap.update(current);
+        let t = Table::build(View::Processes, &snap, Some(&base), 0);
+        assert_eq!(t.order("", (2, true), None), [1, 0]);
+        assert_eq!(t.order("a 7", (2, true), None), [0]);
+        assert!(matches!(t.rows[1][3], Missing));
+        assert!(matches!(t.rows[0][3], Change(3)));
+    }
+    #[test]
+    fn csv_is_safe() {
+        let mut v = vec![];
+        csv_text(&mut v, " =cmd,\"x\"").unwrap();
+        assert_eq!(String::from_utf8(v).unwrap(), "\"' =cmd,\"\"x\"\"\"");
+    }
+}

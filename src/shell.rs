@@ -1,0 +1,862 @@
+use super::*;
+use Cmd::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub body: Rgba,
+    pub card: Rgba,
+    pub border: Rgba,
+    pub ink: Rgba,
+    pub muted: Rgba,
+    pub hover: Rgba,
+    pub selected: Rgba,
+    pub accent: Rgba,
+    pub on_accent: Rgba,
+    pub warn: Rgba,
+    pub good: Rgba,
+}
+pub(super) fn colors(dark: bool) -> Palette {
+    let tone = |night, day| rgb(if dark { night } else { day });
+    Palette {
+        body: tone(0x202020, 0xf3f3f3),
+        card: tone(0x282828, 0xffffff),
+        border: tone(0x3d3d3d, 0xe2e2e2),
+        ink: tone(0xf5f5f5, 0x191919),
+        muted: tone(0xb4b4b4, 0x606060),
+        hover: tone(0x383838, 0xeaeaea),
+        selected: tone(0x393939, 0xe5e5e5),
+        accent: tone(0x60cdff, 0x0067c0),
+        on_accent: tone(0x002138, 0xffffff),
+        warn: tone(0xffc777, 0x955408),
+        good: tone(0x6ddba2, 0x11855a),
+    }
+}
+pub(super) fn theme(dark: bool, cx: &mut App) {
+    gpui_kit::component::Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    let p = colors(dark);
+    gpui_kit::component::Theme::update(cx, |t| {
+        t.font_family = "Microsoft YaHei UI".into();
+        t.font_size = px(14.);
+        t.background = p.body.into();
+        t.foreground = p.ink.into();
+        t.border = p.border.into();
+        t.title_bar = p.body.into();
+        t.title_bar_border = p.body.into();
+        t.muted_foreground = p.muted.into();
+        t.primary = p.accent.into();
+        t.primary_foreground = p.on_accent.into();
+        t.secondary_foreground = p.ink.into();
+        t.secondary_hover = p.selected.into();
+        t.input = p.border.into();
+        t.ring = p.accent.into();
+    });
+}
+pub(super) fn compact(s: Size<Pixels>) -> bool {
+    s.width < px(738.)
+}
+pub(super) fn row() -> Div {
+    div().flex().items_center()
+}
+pub(super) fn column() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+pub(super) fn spacer() -> Div {
+    div().flex_1().min_w_0()
+}
+pub(super) fn icon(s: &'static str, n: f32) -> Div {
+    div()
+        .font_family("Segoe Fluent Icons")
+        .text_size(px(n))
+        .line_height(px(n + 4.))
+        .flex_none()
+        .child(s)
+}
+pub(super) fn text(t: impl Into<SharedString>, size: f32, c: Rgba) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px(size + 6.))
+        .text_color(c)
+        .whitespace_nowrap()
+        .child(t.into())
+}
+pub(super) fn bold(t: impl Into<SharedString>, size: f32, c: Rgba) -> Div {
+    text(t, size, c).font_weight(FontWeight::SEMIBOLD)
+}
+pub(super) fn divider(p: Palette) -> Div {
+    div().h(px(18.)).w(px(1.)).mx(px(5.)).bg(p.border)
+}
+impl Atlas {
+    pub(super) fn btn(
+        &self,
+        id: &'static str,
+        cmd: Cmd,
+        glyph: &'static str,
+        label: impl Into<SharedString>,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = colors(self.dark);
+        let label = label.into();
+        let filled = matches!(cmd,Review|Run|Live|Clean(false) if self.panel.is_none() || matches!(cmd,Review|Run));
+        let active = matches!(cmd,Pin if self.pinned) || matches!(cmd,Base if self.base.is_some());
+        let disabled = match cmd {
+            Review | Run => !self.can_review(),
+            Batch(-1) => self.batch == 0,
+            Batch(1) => self.batch + 1 >= self.batches(),
+            Save | Open | Export => self.job.is_some(),
+            Refresh => self.job.is_some() && (self.view.files() || self.view.physical()),
+            _ => false,
+        };
+        let base = row()
+            .id(id)
+            .flex_none()
+            .h(px(33.))
+            .justify_center()
+            .gap(px(8.))
+            .rounded(px(5.))
+            .when(label.is_empty(), |d| d.w(px(34.)))
+            .when(!label.is_empty(), |d| d.px(px(11.)))
+            .when(filled, |d| d.bg(p.accent).text_color(p.on_accent))
+            .when(active, |d| d.bg(p.selected).text_color(p.accent))
+            .when(!glyph.is_empty(), |d| d.child(icon(glyph, 15.)))
+            .when(!label.is_empty(), |d| {
+                d.child(div().text_size(px(13.5)).whitespace_nowrap().child(label))
+            })
+            .when(!hint.is_empty(), |d| {
+                d.tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+            });
+        if disabled {
+            return base.opacity(0.45);
+        }
+        base.cursor_pointer()
+            .hover(move |s| {
+                if filled {
+                    s.opacity(0.87)
+                } else {
+                    s.bg(p.hover)
+                }
+            })
+            .active(|s| s.opacity(0.68))
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
+    }
+    fn titlebar(&self, mini: bool, s: Size<Pixels>, cx: &mut Context<Self>) -> TitleBar {
+        let p = colors(self.dark);
+        let mut body = row()
+            .flex_1()
+            .h_full()
+            .pl(px(16.))
+            .pr(px(12.))
+            .gap(px(4.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .w(px(if mini {
+                        128.
+                    } else if s.width < px(890.) {
+                        153.
+                    } else {
+                        218.
+                    }))
+                    .child(img(self.logo.clone()).size(px(24.)))
+                    .child(bold("RAM Atlas", 14., p.ink).font_family("Segoe UI")),
+            )
+            .child(spacer());
+        if !mini && self.view != View::Overview {
+            body = body.child(
+                div()
+                    .id("searchbox")
+                    .occlude()
+                    .w((s.width * 0.32).min(px(412.)))
+                    .child(
+                        Input::new(&self.search)
+                            .cleanable(true)
+                            .prefix(icon("\u{e721}", 15.).text_color(p.muted))
+                            .bg(p.card)
+                            .h(px(33.))
+                            .rounded(px(6.)),
+                    ),
+            );
+        }
+        body = body.child(spacer());
+        if !mini && s.width >= px(820.) {
+            body = body.child(self.btn(
+                "theme",
+                Theme,
+                if self.dark { "\u{e706}" } else { "\u{e708}" },
+                "",
+                "切换浅色或深色",
+                cx,
+            ));
+            if self.tray.is_some() {
+                body = body.child(self.btn("tray", Tray, "\u{e896}", "", "隐藏到系统托盘", cx));
+            }
+        }
+        body = body
+            .child(self.btn(
+                "pin",
+                Pin,
+                if self.pinned { "\u{e77a}" } else { "\u{e718}" },
+                "",
+                "窗口置顶",
+                cx,
+            ))
+            .child(self.btn(
+                "mini",
+                Mini,
+                if mini { "\u{e740}" } else { "\u{e73f}" },
+                "",
+                if mini { "展开窗口" } else { "迷你模式" },
+                cx,
+            ));
+        TitleBar::new()
+            .h(px(53.))
+            .border_b_0()
+            .bg(Rgba { a: 0.0, ..p.body })
+            .child(body)
+    }
+    fn nav_row(
+        &self,
+        id: &'static str,
+        cmd: Cmd,
+        glyph: &'static str,
+        name: &'static str,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = colors(self.dark);
+        let selected = matches!(cmd,Nav(v) if self.view==v);
+        row()
+            .id(id)
+            .relative()
+            .flex_none()
+            .h(px(39.))
+            .w_full()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(selected, |d| {
+                d.bg(p.selected).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(11.))
+                        .w(px(3.))
+                        .h(px(17.))
+                        .rounded(px(2.))
+                        .bg(p.accent),
+                )
+            })
+            .when(!selected, |d| d.hover(move |s| s.bg(p.hover)))
+            .active(|s| s.opacity(0.75))
+            .child(row().w(px(43.)).justify_center().child(icon(glyph, 16.)))
+            .when(!narrow, |d| d.child(text(name, 13.5, p.ink)))
+            .when(narrow, |d| {
+                d.tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
+            })
+            .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
+    }
+    fn sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        use View::*;
+        let p = colors(self.dark);
+        let bar = || {
+            div()
+                .h(px(1.))
+                .bg(p.border)
+                .mx(px(10.))
+                .my(px(6.))
+                .flex_none()
+        };
+        let mut left = column()
+            .w(px(if narrow { 60. } else { 186. }))
+            .flex_none()
+            .h_full()
+            .px(px(8.))
+            .pb(px(9.))
+            .gap(px(3.))
+            .child(self.nav_row("collapse", Collapse, "\u{e700}", "导航", true, cx));
+        for (id, v, glyph) in [
+            ("process", Processes, "\u{e9d9}"),
+            ("overview", Overview, "\u{e9f9}"),
+            ("priority", Priority, "\u{e9d2}"),
+            ("usage", Usage, "\u{e9d5}"),
+            ("pages", Pages, "\u{e80a}"),
+            ("ranges", Ranges, "\u{e8b1}"),
+            ("files", Files, "\u{e8b7}"),
+            ("details", Details, "\u{e8a5}"),
+        ] {
+            if v == Usage || v == Files {
+                left = left.child(bar());
+            }
+            left = left.child(self.nav_row(id, Nav(v), glyph, v.title(), narrow, cx));
+        }
+        left = left.child(spacer());
+        if self.live.is_none() {
+            left = left.child(self.nav_row(
+                "schedule",
+                Clean(true),
+                "\u{e917}",
+                if self.timer.enabled() {
+                    "管理定时清理"
+                } else {
+                    "定时清理"
+                },
+                narrow,
+                cx,
+            ));
+        }
+        left.child(self.nav_row("settings", Settings, "\u{e713}", "设置", narrow, cx))
+    }
+    fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let offline = self.live.is_some();
+        let heavy = self.view.files() || self.view.physical();
+        let mut bar = row()
+            .h(px(57.))
+            .flex_none()
+            .gap(px(3.))
+            .child(bold(self.view.title(), 20., p.ink))
+            .child(spacer());
+        if offline {
+            bar = bar.child(self.btn("back", Live, "\u{e72b}", "返回实时", "", cx));
+        } else {
+            if self.view == View::Processes {
+                let name = if self.base.is_some() {
+                    "清除基线"
+                } else {
+                    "设置基线"
+                };
+                bar = bar.child(self.btn(
+                    "base",
+                    Base,
+                    "\u{e9d9}",
+                    if wide { name } else { "" },
+                    "对比进程工作集变化",
+                    cx,
+                ));
+            }
+            if !heavy {
+                bar = bar.child(self.btn(
+                    "pause",
+                    Pause,
+                    if self.paused { "\u{e768}" } else { "\u{e769}" },
+                    if !wide {
+                        ""
+                    } else if self.paused {
+                        "恢复"
+                    } else {
+                        "暂停"
+                    },
+                    "暂停或恢复实时采样",
+                    cx,
+                ));
+            }
+            let name = if heavy { "重新扫描" } else { "刷新" };
+            bar = bar.child(self.btn(
+                "refresh",
+                Refresh,
+                "\u{e72c}",
+                if wide || heavy { name } else { "" },
+                "刷新当前视图  F5",
+                cx,
+            ));
+        }
+        bar = bar
+            .child(divider(p))
+            .child(self.btn("open", Open, "\u{e8e5}", "", "打开快照  Ctrl+O", cx))
+            .child(self.btn("save", Save, "\u{e74e}", "", "保存快照  Ctrl+S", cx))
+            .child(self.btn(
+                "export",
+                Export,
+                "\u{e898}",
+                if wide { "导出" } else { "" },
+                "导出当前表格为 CSV",
+                cx,
+            ));
+        if !offline {
+            bar = bar.child(divider(p)).child(self.btn(
+                "clean",
+                Clean(false),
+                "\u{ea99}",
+                "内存清理",
+                "选择清理范围",
+                cx,
+            ));
+        }
+        bar
+    }
+    pub(super) fn context_info(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some((_, path)) = &self.live {
+            lines.push(format!("只读快照\n{}", path.display()));
+        }
+        if let Some(e) = &self.error {
+            lines.push(e.clone());
+        }
+        lines.extend(self.snap.system.warnings.clone());
+        if self.view.physical()
+            && let Some(p) = &self.snap.physical
+        {
+            lines.push(format!(
+                "物理页采集于 {}\n页大小    {}\n已读取    {} 页",
+                local_time(p.at, true),
+                bytes(p.data.page_size),
+                number(p.data.pages.len() as u64)
+            ));
+            if let Some(warning) = &p.data.warning {
+                lines.push(warning.clone());
+            }
+        }
+        if self.view.files()
+            && let Some(f) = &self.snap.files
+        {
+            lines.push(format!("映射采集于 {}\n扫描 {} 个进程，跳过 {} 个，其中部分读取 {} 个。\n驻留值按进程视图汇总，共享页面可能重复计入。",local_time(f.at,true),f.data.scanned,f.data.skipped,f.data.partial));
+        }
+        lines.push("双击行查看明细，右键复制整行。\nF5 刷新　Ctrl+F 搜索　Ctrl+S 保存快照　Ctrl+O 打开快照".to_owned());
+        lines.join("\n\n")
+    }
+    fn counter(&self) -> String {
+        if let Some(t) = self.timer.remaining() {
+            format!("下次清理  {:02}:{:02}", t / 60, t % 60)
+        } else {
+            "定时清理".into()
+        }
+    }
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let offline = self.live.is_some();
+        let heavy = self.view.files() || self.view.physical();
+        let at = if self.view.files() {
+            self.snap.files.as_ref().map(|s| s.at)
+        } else if self.view.physical() {
+            self.snap.physical.as_ref().map(|s| s.at)
+        } else {
+            Some(self.snap.system.timestamp_ms)
+        };
+        let status = if offline {
+            "只读快照".into()
+        } else if heavy {
+            "手动扫描".into()
+        } else if self.paused {
+            "已暂停".into()
+        } else {
+            format!("实时 · {} 秒", self.interval)
+        };
+        let mut footer = row()
+            .gap(px(9.))
+            .h(px(40.))
+            .w_full()
+            .flex_none()
+            .child(
+                div()
+                    .size(px(7.))
+                    .rounded(px(4.))
+                    .bg(if offline || self.paused || heavy {
+                        p.warn
+                    } else {
+                        p.good
+                    }),
+            )
+            .child(text(status, 12., p.muted));
+        if let Some(at) = at {
+            footer = footer.child(text(local_time(at, offline), 12., p.muted));
+        }
+        let note = if let Some((job, _)) = &self.job {
+            format!("{job}…")
+        } else if let Some((message, _)) = &self.message {
+            message.clone()
+        } else if let Some(e) = &self.error {
+            e.clone()
+        } else if self.view.physical()
+            && let Some(w) = self
+                .snap
+                .physical
+                .as_ref()
+                .and_then(|p| p.data.warning.as_ref())
+        {
+            w.clone()
+        } else if let Some(w) = self.snap.system.warnings.first() {
+            w.clone()
+        } else if let Some(base) = &self.base
+            && self.view == View::Processes
+        {
+            format!("基线   {}", local_time(base.timestamp_ms, false))
+        } else if self.view.files()
+            && let Some(f) = &self.snap.files
+        {
+            format!(
+                "已扫描 {} 个进程，跳过 {} 个，部分读取 {} 个",
+                f.data.scanned, f.data.skipped, f.data.partial
+            )
+        } else if self.view == View::Overview {
+            format!("共 {} 个进程", self.snap.system.process_count)
+        } else {
+            format!("{} 条记录", number(self.order.len() as u64))
+        };
+        footer = footer
+            .child(divider(p))
+            .child(text(note, 12., p.muted).flex_1().min_w_0().truncate());
+        if self.timer.enabled() {
+            footer = footer.child(
+                self.btn(
+                    "count",
+                    Clean(true),
+                    "\u{e917}",
+                    self.counter(),
+                    "管理定时清理",
+                    cx,
+                )
+                .text_color(p.accent),
+            );
+        }
+        footer
+            .child(icon("\u{ea18}", 14.).text_color(p.muted))
+            .child(text(
+                if self.admin {
+                    "管理员"
+                } else {
+                    "标准权限"
+                },
+                12.,
+                p.muted,
+            ))
+            .child(self.btn("info", Info, "\u{e946}", "", "查看采样详情和快捷键", cx))
+    }
+    fn subbar(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let mut bar = row().flex_none().gap(px(9.)).pb(px(10.));
+        if self.view == View::Pages {
+            bar = bar
+                .child(self.btn("prev", Batch(-1), "\u{e76b}", "", "上一批", cx))
+                .child(text(
+                    format!(
+                        "{} / {} 批",
+                        self.batches().min(self.batch + 1),
+                        number(self.batches() as u64)
+                    ),
+                    13.,
+                    p.muted,
+                ))
+                .child(self.btn("next", Batch(1), "\u{e76c}", "", "下一批", cx))
+                .child(spacer())
+                .child(
+                    div()
+                        .w(px(190.))
+                        .child(Input::new(&self.address).cleanable(true).h(px(32.))),
+                )
+                .child(self.btn(
+                    "jump",
+                    Jump,
+                    "\u{e751}",
+                    "定位",
+                    "按十六进制物理地址定位",
+                    cx,
+                ));
+        } else if let Some(exact) = &self.exact {
+            bar = bar
+                .child(
+                    text(exact.clone(), 13., p.muted)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(self.btn(
+                    "reset",
+                    ResetFile,
+                    "\u{e711}",
+                    "显示全部",
+                    "清除文件筛选",
+                    cx,
+                ));
+        } else {
+            let hint = match self.view {
+                View::Ranges => "双击范围，跳转至该段的第一个物理页。",
+                View::Files => "双击文件查看映射明细。共享页可能在多个进程中重复计入。",
+                View::Details => "按进程列出文件映射，共享页可能重复计入。",
+                View::Priority => {
+                    "P0 优先级最低，P7 最高。累计再利用表示从备用列表回收过的内存总量。"
+                }
+                _ => "按物理页面用途和状态汇总。点击重新扫描可更新物理页数据。",
+            };
+            bar = bar.child(text(hint, 13., p.muted));
+        }
+        bar
+    }
+    fn small_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let s = &self.snap.system;
+        let mut card = column()
+            .p(px(18.))
+            .rounded(px(9.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.border)
+            .gap(px(13.));
+        for (title, val, total, color) in [
+            (
+                "物理内存",
+                s.total.saturating_sub(s.available),
+                s.total,
+                p.accent,
+            ),
+            (
+                "系统提交",
+                s.commit,
+                s.commit_limit,
+                if self.dark {
+                    rgb(0xbaabff)
+                } else {
+                    rgb(0x7652c2)
+                },
+            ),
+        ] {
+            let ratio = model::fraction(val, total);
+            card = card
+                .child(
+                    row()
+                        .justify_between()
+                        .child(bold(title, 15., p.ink))
+                        .child(text(
+                            format!(
+                                "{}  /  {}     {:.1}%",
+                                bytes(val),
+                                bytes(total),
+                                ratio * 100.
+                            ),
+                            13.,
+                            p.ink,
+                        )),
+                )
+                .child(
+                    div()
+                        .rounded(px(4.))
+                        .h(px(6.))
+                        .w_full()
+                        .bg(p.border)
+                        .child(div().w(relative(ratio)).h_full().rounded(px(4.)).bg(color)),
+                );
+        }
+        card = card.child(
+            row()
+                .justify_between()
+                .pt(px(4.))
+                .child(text(format!("可用   {}", bytes(s.available)), 13., p.muted))
+                .child(text(format!("进程   {}", s.process_count), 13., p.muted)),
+        );
+        let mut buttons = row().gap(px(5.)).justify_between();
+        if self.live.is_none() {
+            buttons = buttons
+                .child(self.btn("timer-sm", Clean(true), "\u{e917}", self.counter(), "", cx))
+                .child(self.btn("clean-sm", Clean(false), "\u{ea99}", "内存清理", "", cx));
+        } else {
+            buttons = buttons.child(self.btn("live-sm", Live, "\u{e72b}", "返回实时", "", cx));
+        }
+        column()
+            .flex_1()
+            .p(px(16.))
+            .gap(px(14.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(bold(
+                        if self.live.is_some() {
+                            "只读快照"
+                        } else if self.paused {
+                            "已暂停"
+                        } else {
+                            "内存概览"
+                        },
+                        19.,
+                        p.ink,
+                    ))
+                    .child(self.btn("mini-settings", Settings, "\u{e713}", "", "设置", cx)),
+            )
+            .child(card)
+            .child(graphs::mini(&self.snap, self.dark))
+            .child(buttons)
+            .child(
+                text(
+                    self.job.as_ref().map_or_else(
+                        || {
+                            self.message.as_ref().map_or_else(
+                                || {
+                                    format!(
+                                        "物理内存趋势    ·    {}",
+                                        local_time(s.timestamp_ms, false)
+                                    )
+                                },
+                                |(m, _)| m.clone(),
+                            )
+                        },
+                        |(m, _)| m.to_string(),
+                    ),
+                    12.,
+                    p.muted,
+                )
+                .truncate(),
+            )
+    }
+    fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        if self.panel.is_some() {
+            if key == "escape" {
+                self.command(Close, w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let shortcut = match (e.keystroke.modifiers.control, key) {
+            (_, "f5") => Refresh,
+            (true, "s") => Save,
+            (true, "o") => Open,
+            (true, "e") => Export,
+            (true, "f") if !compact(w.viewport_size()) && self.view != View::Overview => {
+                self.search.update(cx, |s, cx| s.focus(w, cx));
+                cx.stop_propagation();
+                return;
+            }
+            (true, "c")
+                if self.focus.is_focused(w)
+                    && let Some(id) = self.selection =>
+            {
+                self.copy_row(id, cx);
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        self.command(shortcut, w, cx);
+        cx.stop_propagation();
+    }
+}
+impl Render for Atlas {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = colors(self.dark);
+        let s = w.viewport_size();
+        let mini = compact(s);
+        let narrow = self.collapsed || s.width < px(1040.);
+        let mut root = column()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::keys))
+            .on_drop(cx.listener(|a, paths: &ExternalPaths, _, cx| {
+                if a.panel.is_none()
+                    && let Some(p) = paths.paths().first()
+                {
+                    a.open(Some(p.clone()));
+                    cx.notify();
+                }
+            }))
+            .font_family("Microsoft YaHei UI")
+            .text_size(px(14.))
+            .text_color(p.ink)
+            .bg(Rgba { a: 0.91, ..p.body })
+            .child(self.titlebar(mini, s, cx));
+        if mini {
+            root = root.child(self.small_view(cx));
+        } else {
+            let mut content = column()
+                .flex_1()
+                .h_full()
+                .px(px(18.))
+                .rounded_tl(px(10.))
+                .bg(if self.dark {
+                    rgb(0x232323)
+                } else {
+                    rgb(0xf9f9f9)
+                })
+                .border_l_1()
+                .border_t_1()
+                .border_color(p.border)
+                .child(self.toolbar(s.width >= px(1100.), cx));
+            if self.view == View::Overview {
+                content = content.child(
+                    div()
+                        .overflow_scrollbar()
+                        .id("overview-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            graphs::overview(&self.snap, self.dark)
+                                .w((s.width - px(if narrow { 97. } else { 223. })).max(px(780.)))
+                                .h((s.height - px(151.)).max(px(480.))),
+                        ),
+                );
+            } else {
+                if self.view == View::Processes {
+                    if s.height >= px(500.) && s.width >= px(862.) {
+                        content = content
+                            .child(graphs::ribbon(&self.snap, self.dark))
+                            .child(div().h(px(12.)).flex_none());
+                    } else {
+                        let sys = &self.snap.system;
+                        content = content.child(
+                            text(
+                                format!(
+                                    "已用   {}    /    {}         可用   {}         进程   {}",
+                                    bytes(sys.total.saturating_sub(sys.available)),
+                                    bytes(sys.total),
+                                    bytes(sys.available),
+                                    sys.process_count
+                                ),
+                                13.,
+                                p.muted,
+                            )
+                            .pb(px(12.)),
+                        );
+                    }
+                } else {
+                    content = content.child(self.subbar(cx));
+                }
+                let missing = self.live.is_some()
+                    && ((self.view.files() && self.snap.files.is_none())
+                        || (self.view.physical() && self.snap.physical.is_none()));
+                if missing {
+                    content = content.child(row().flex_1().justify_center().child(text(
+                        "这份快照未包含此类扫描数据",
+                        15.,
+                        p.muted,
+                    )));
+                } else {
+                    content = content.child(self.grid(cx));
+                }
+            }
+            root = root.child(
+                row()
+                    .min_h_0()
+                    .w_full()
+                    .flex_1()
+                    .child(
+                        div()
+                            .overflow_y_scrollbar()
+                            .id("nav-scroll")
+                            .w(px(if narrow { 60. } else { 186. }))
+                            .h_full()
+                            .flex_none()
+                            .child(
+                                self.sidebar(narrow, cx)
+                                    .h((s.height - px(53.)).max(px(509.))),
+                            ),
+                    )
+                    .child(content.child(self.footer(cx))),
+            );
+        }
+        if let Some(panel) = self.panel {
+            root = root.child(self.dialog(panel, s, cx));
+        }
+        root
+    }
+}

@@ -1,0 +1,364 @@
+//! A shared scrolling plane keeps numeric headings aligned with the cells.
+//! Only the visible rows are materialized. The process badges use the system
+//! icon font so drawing the table never touches a process's executable.
+use super::Atlas;
+use crate::model::{Cell, View, number};
+use gpui_kit::{
+    component::{
+        scroll::{Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use std::ops::Range;
+
+const HEAD: f32 = 37.;
+const ROW: f32 = 35.;
+
+#[derive(Clone, Copy)]
+struct Colors {
+    dark: bool,
+    surface: Rgba,
+    border: Rgba,
+    ink: Rgba,
+    muted: Rgba,
+    accent: Rgba,
+    hover: Rgba,
+    selection: Rgba,
+    header: Rgba,
+    increase: Rgba,
+    decrease: Rgba,
+}
+
+impl Colors {
+    fn new(dark: bool) -> Self {
+        let pick = |night, day| rgb(if dark { night } else { day });
+        Self {
+            dark,
+            surface: pick(0x282828, 0xffffff),
+            border: pick(0x3d3d3d, 0xe5e5e5),
+            ink: pick(0xf5f5f5, 0x191919),
+            muted: pick(0xb4b4b4, 0x606060),
+            accent: pick(0x60cdff, 0x0067c0),
+            hover: pick(0x353535, 0xf4f5f6),
+            selection: pick(0x23465b, 0xe0f0ff),
+            header: pick(0x2d2d2d, 0xfafafa),
+            increase: pick(0xffaa87, 0xa33914),
+            decrease: pick(0x6ad7aa, 0x00764b),
+        }
+    }
+
+    fn heat(self, bytes: u64) -> Rgba {
+        // A fixed scale keeps colors comparable when the user filters the grid.
+        let strength = ((bytes as f32 / 1_073_741_824.).min(1.)).sqrt();
+        let alpha = if self.dark { 0.27 } else { 0.20 };
+        Rgba {
+            a: strength * alpha,
+            ..self.accent
+        }
+    }
+}
+
+fn symbol(code: &'static str, color: Rgba, size: f32) -> Div {
+    div()
+        .flex_shrink_0()
+        .font_family("Segoe Fluent Icons")
+        .text_size(px(size))
+        .text_color(color)
+        .child(code)
+}
+
+fn badge(name: &str, view: View, colors: Colors) -> Div {
+    let (code, tint) = if view.files() {
+        ("\u{e8a5}", colors.accent)
+    } else {
+        let tint = |night, day| rgb(if colors.dark { night } else { day });
+        match name.to_ascii_lowercase().as_str() {
+            "system" | "registry" | "secure system" | "memory compression" | "dwm.exe" => {
+                ("\u{e770}", colors.accent)
+            }
+            "svchost.exe" | "services.exe" | "lsass.exe" | "wininit.exe" => {
+                ("\u{e713}", colors.muted)
+            }
+            "explorer.exe" => ("\u{ed25}", tint(0xffc15d, 0xa75a00)),
+            "chrome.exe" | "msedge.exe" | "msedgewebview2.exe" | "firefox.exe" | "brave.exe" => {
+                ("\u{e774}", tint(0x56d5b3, 0x00816a))
+            }
+            "cmd.exe" | "powershell.exe" | "pwsh.exe" | "windowsterminal.exe" | "conhost.exe" => {
+                ("\u{e756}", tint(0xc5afff, 0x7055b8))
+            }
+            _ => ("\u{ed35}", colors.accent),
+        }
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(21.))
+        .mr(px(8.))
+        .rounded(px(4.))
+        .bg(Rgba { a: 0.10, ..tint })
+        .child(symbol(code, tint, 14.))
+}
+
+fn width(view: View, name: &str, preferred: f32) -> f32 {
+    if view != View::Processes {
+        return preferred;
+    }
+    match name {
+        "进程名" => 195.,
+        "PID" => 69.,
+        "线程" | "会话" => 63.,
+        "句柄" => 70.,
+        "缺页次数" => 102.,
+        "工作集变化" => 118.,
+        _ => 106.,
+    }
+}
+
+fn column(view: View, index: usize, name: &str, preferred: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h_full()
+        .flex_shrink_0()
+        .flex_grow(if index == 0 { 2. } else { 1. })
+        .w(px(width(view, name, preferred)))
+        .overflow_hidden()
+        .px(px(if index == 0 { 13. } else { 10. }))
+        .whitespace_nowrap()
+}
+
+fn left_aligned(index: usize, cell: Option<&Cell>) -> bool {
+    index == 0 || matches!(cell, Some(Cell::Text(_) | Cell::Address(_)))
+}
+
+impl Atlas {
+    pub(super) fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = Colors::new(self.dark);
+        let view = self.view;
+        let mut head = div()
+            .flex()
+            .w_full()
+            .h(px(HEAD))
+            .flex_shrink_0()
+            .bg(colors.header)
+            .border_b_1()
+            .border_color(colors.border)
+            .text_size(px(13.))
+            .text_color(colors.muted);
+        let mut table_width = 0.;
+        for (i, &(name, w)) in self.data.headers.iter().enumerate() {
+            let left = left_aligned(i, self.data.rows.first().and_then(|row| row.get(i)));
+            let sorted = i == self.sort.0;
+            let arrow = if self.sort.1 { "\u{e70d}" } else { "\u{e70e}" };
+            table_width += width(view, name, w);
+            let label = div().min_w_0().truncate().child(name);
+            let title = column(view, i, name, w)
+                .id(("atlas-sort", i))
+                .cursor_pointer()
+                .gap(px(5.))
+                .hover(move |s| s.bg(colors.hover).text_color(colors.ink))
+                .when(!left, |d| d.justify_end())
+                .when(sorted, |d| {
+                    d.text_color(colors.accent).font_weight(FontWeight::MEDIUM)
+                })
+                .when(sorted && !left, |d| {
+                    d.child(symbol(arrow, colors.accent, 10.))
+                })
+                .child(label)
+                .when(sorted && left, |d| {
+                    d.child(symbol(arrow, colors.accent, 10.))
+                })
+                .on_click(cx.listener(move |atlas, _, _, cx| {
+                    atlas.sort_column(i);
+                    cx.notify();
+                }));
+            head = head.child(title);
+        }
+        let rows = uniform_list(
+            ("atlas-rows", view as usize),
+            self.order.len(),
+            cx.processor(move |atlas, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|pos| atlas.order.get(pos).copied())
+                    .map(|id| atlas.grid_row(id, colors, cx))
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .w_full()
+        .flex_1()
+        .min_h_0();
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w(px(table_width))
+            .flex_shrink_0()
+            .child(head)
+            .child(rows);
+        let track = div()
+            .id(("atlas-x-track", view as usize))
+            .size_full()
+            .overflow_y_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.horizontal)
+            .child(content);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.surface)
+            .text_color(colors.ink)
+            .child(track)
+            .when(self.order.is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .top(px(HEAD))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .text_color(colors.muted)
+                        .child(if self.data.rows.is_empty() {
+                            "暂无记录"
+                        } else {
+                            "没有匹配的记录"
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(HEAD))
+                    .bottom(px(9.))
+                    .right_0()
+                    .w(Scrollbar::width())
+                    .child(
+                        Scrollbar::vertical(&self.scroll)
+                            .viewport_from_layout()
+                            .mode(ScrollbarMode::Hover),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right(px(9.))
+                    .h(Scrollbar::width())
+                    .child(
+                        Scrollbar::horizontal(&self.horizontal)
+                            .viewport_from_layout()
+                            .mode(ScrollbarMode::Hover),
+                    ),
+            )
+    }
+
+    fn grid_row(&self, id: usize, colors: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = self.view;
+        let selected = self.selection == Some(id);
+        let mut row = div()
+            .id(("atlas-record", id))
+            .relative()
+            .flex()
+            .w_full()
+            .h(px(ROW))
+            .text_size(px(13.5))
+            .text_color(colors.ink)
+            .when(selected, |d| d.bg(colors.selection))
+            .when(!selected, |d| d.hover(move |s| s.bg(colors.hover)))
+            .on_click(cx.listener(move |atlas, event: &ClickEvent, w, cx| {
+                atlas.select_row(id, event.click_count() == 2, w, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |atlas, _, _, cx| {
+                    atlas.copy_row(id, cx);
+                    cx.notify();
+                }),
+            );
+        let record = &self.data.rows[id];
+        for (i, (&(name, w), cell)) in self.data.headers.iter().zip(record).enumerate() {
+            let left = left_aligned(i, Some(cell));
+            let label = if name == "PID" {
+                cell.raw()
+            } else {
+                cell.display()
+            };
+            let mut part = column(view, i, name, w)
+                .when(!left, |d| d.justify_end())
+                .when(i == 0 && (view == View::Processes || view.files()), |d| {
+                    d.child(badge(&label, view, colors))
+                });
+            match cell {
+                Cell::Change(delta) if *delta > 0 => part = part.text_color(colors.increase),
+                Cell::Change(delta) if *delta < 0 => part = part.text_color(colors.decrease),
+                Cell::Missing | Cell::Bytes(0) => part = part.text_color(colors.muted),
+                Cell::Bytes(bytes) if view == View::Processes && !selected => {
+                    part = part.bg(colors.heat(*bytes))
+                }
+                Cell::Ratio(f) if *f > 0. => {
+                    part = part.relative().child(
+                        div()
+                            .absolute()
+                            .top(px(6.))
+                            .bottom(px(6.))
+                            .left_0()
+                            .w(relative(f.clamp(0., 1.)))
+                            .rounded(px(3.))
+                            .bg(Rgba {
+                                a: 0.16,
+                                ..colors.accent
+                            }),
+                    );
+                }
+                _ => {}
+            }
+            let tip = match cell {
+                Cell::Bytes(n) if *n > 0 => Some(format!("{} 字节", number(*n))),
+                Cell::Text(_) if view.files() && i == 0 => record.last().map(Cell::display),
+                Cell::Text(_) if label.len() > 12 => Some(label.clone()),
+                _ => None,
+            };
+            let text = div()
+                .min_w_0()
+                .truncate()
+                .when(!left, |d| d.text_right())
+                .child(label);
+            let part = part.child(text);
+            row = if let Some(tip) = tip {
+                row.child(part.id(("atlas-cell", i)).tooltip(move |window, cx| {
+                    Tooltip::new(tip.clone()).max_w(px(620.)).build(window, cx)
+                }))
+            } else {
+                row.child(part)
+            };
+        }
+        row.when(selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(7.))
+                    .bottom(px(7.))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(colors.accent),
+            )
+        })
+    }
+}

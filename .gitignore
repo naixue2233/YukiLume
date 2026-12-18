@@ -1,0 +1,9 @@
+/target/
+/preview/
+*.ratlas
+*.csv
+*.exe
+*.pdb
+*.log
+.env
+.env.*
