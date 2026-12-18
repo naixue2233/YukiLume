@@ -63,7 +63,7 @@ impl Colors {
 fn symbol(code: &'static str, color: Rgba, size: f32) -> Div {
     div()
         .flex_shrink_0()
-        .font_family("Segoe Fluent Icons")
+        .font_family(crate::icons::family())
         .text_size(px(size))
         .text_color(color)
         .child(code)

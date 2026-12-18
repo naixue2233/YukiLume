@@ -5,6 +5,7 @@ mod core;
 mod files;
 mod graphs;
 mod grid;
+mod icons;
 mod maintenance;
 mod modal;
 mod model;
@@ -235,6 +236,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
+            icons::detect(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

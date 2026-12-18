@@ -73,7 +73,7 @@ pub(super) fn spacer() -> Div {
 }
 pub(super) fn icon(s: &'static str, n: f32) -> Div {
     div()
-        .font_family("Segoe Fluent Icons")
+        .font_family(super::icons::family())
         .text_size(px(n))
         .line_height(px(n + 4.))
         .flex_none()
@@ -305,7 +305,7 @@ impl Atlas {
             left = left.child(self.nav_row(
                 "schedule",
                 Clean(true),
-                "\u{e917}",
+                super::icons::clock(),
                 if self.timer.enabled() {
                     "管理定时清理"
                 } else {
@@ -511,7 +511,7 @@ impl Atlas {
                 self.btn(
                     "count",
                     Clean(true),
-                    "\u{e917}",
+                    super::icons::clock(),
                     self.counter(),
                     "管理定时清理",
                     cx,
@@ -656,7 +656,14 @@ impl Atlas {
         let mut buttons = row().gap(px(5.)).justify_between();
         if self.live.is_none() {
             buttons = buttons
-                .child(self.btn("timer-sm", Clean(true), "\u{e917}", self.counter(), "", cx))
+                .child(self.btn(
+                    "timer-sm",
+                    Clean(true),
+                    super::icons::clock(),
+                    self.counter(),
+                    "",
+                    cx,
+                ))
                 .child(self.btn("clean-sm", Clean(false), "\u{ea99}", "内存清理", "", cx));
         } else {
             buttons = buttons.child(self.btn("live-sm", Live, "\u{e72b}", "返回实时", "", cx));

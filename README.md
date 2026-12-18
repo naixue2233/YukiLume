@@ -4,7 +4,7 @@ RAM Atlas 是一款用 Rust 和 GPUI Kit 编写的 Windows 内存分析工具。
 
 > [**ram-atlas**](https://github.com/naixue2233/ram-atlas) 目前还在开发阶段。欢迎通过 [Issues](https://github.com/naixue2233/ram-atlas/issues) 反馈问题或提出建议，也欢迎提交 [PR](https://github.com/naixue2233/ram-atlas/pulls) 一起改进项目！
 
-**Windows 11 x64** · [快速开始](#快速开始) · [排查内存增长](#排查内存增长) · [定时清理](#定时清理) · [构建与测试](#构建与测试)
+**Windows 10 / 11 x64** · [快速开始](#快速开始) · [排查内存增长](#排查内存增长) · [定时清理](#定时清理) · [构建与测试](#构建与测试)
 
 ![内存概览，展示两分钟内的物理内存趋势、页面分布、提交量和进程工作集排行](docs/images/overview.png)
 
