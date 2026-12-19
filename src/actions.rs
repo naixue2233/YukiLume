@@ -52,6 +52,10 @@ impl Atlas {
 
     /// Heal a stalled ticker when the window becomes active/visible again.
     pub(super) fn ensure_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_dirty {
+            self.rebuild();
+            cx.notify();
+        }
         if self.last_tick.elapsed() < Duration::from_secs(2) {
             return;
         }
@@ -117,6 +121,7 @@ impl Atlas {
         if !self.can_pause() {
             return;
         }
+        self.pending_sample = None;
         self.paused = !self.paused;
         if !self.paused {
             self.sample();
@@ -209,9 +214,10 @@ impl Atlas {
         self.order = self
             .data
             .order(&self.query, self.sort, self.exact.as_deref());
-        if self.view == View::Processes && self.prefs.hide_system {
-            let order = std::mem::take(&mut self.order);
-            self.order = model::visible_processes(order, &self.snap.system.processes);
+        if self.view == View::Processes {
+            self.counts =
+                self.data
+                    .filter_processes(&mut self.order, self.prefs.hide_system, self.filter);
         }
         if self.selection.is_some_and(|id| !self.order.contains(&id)) {
             self.selection = None;
@@ -224,13 +230,22 @@ impl Atlas {
             self.refresh();
         }
     }
-    fn rebuild(&mut self) {
+    pub(super) fn rebuild(&mut self) {
+        self.table_dirty = false;
+        let selected = self
+            .selection
+            .and_then(|i| self.data.processes.get(i))
+            .map(|p| p.key);
         self.data = Arc::new(Table::build(
             self.view,
             &self.snap,
             self.base.as_deref(),
             self.batch,
         ));
+        if self.view == View::Processes {
+            self.selection =
+                selected.and_then(|key| self.data.processes.iter().position(|p| p.key == key));
+        }
         self.reorder();
     }
     pub(super) fn sample(&mut self) {
@@ -238,28 +253,43 @@ impl Atlas {
             return;
         }
         self.sampled = Instant::now();
-        match core::sample() {
+        self.pending_sample = None;
+        self.accept_sample(core::sample(), false);
+    }
+
+    fn accept_sample(&mut self, result: Result<core::Sample, String>, away: bool) {
+        match result {
             Ok(sample) => {
                 self.error = None;
-                if self.view == View::Processes {
-                    self.selection = self
-                        .selection
-                        .and_then(|i| self.snap.system.processes.get(i))
-                        .and_then(|old| {
-                            sample
-                                .processes
-                                .iter()
-                                .position(|p| p.pid == old.pid && p.started == old.started)
-                        });
-                }
                 self.snap.update(sample);
+                self.recent.push(self.snap.system.clone());
                 if !self.view.files() && !self.view.physical() {
-                    self.rebuild();
+                    if away {
+                        self.table_dirty = true;
+                    } else {
+                        self.rebuild();
+                    }
                 }
             }
             Err(e) => self.error = Some(e),
         }
     }
+    pub(super) fn compare_at(&mut self, timestamp: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.live.is_some() {
+            return;
+        }
+        if let Some(base) = self.recent.find(timestamp) {
+            self.base = Some(base);
+            self.filter = compare::Filter::All;
+            self.navigate(View::Processes, w, cx);
+            self.sort = compare::Filter::Growing.sort();
+            self.reorder();
+        } else {
+            self.note("该时间点的进程数据已不可用");
+        }
+        cx.notify();
+    }
+
     pub(super) fn sort_column(&mut self, i: usize) {
         self.sort = (
             i,
@@ -340,7 +370,11 @@ impl Atlas {
     fn navigate(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
         self.interval_open = false;
         self.view = view;
-        self.sort = view.sort();
+        self.sort = if view == View::Processes {
+            self.filter.sort()
+        } else {
+            view.sort()
+        };
         self.selection = None;
         self.exact = None;
         self.batch = 0;
@@ -435,9 +469,24 @@ impl Atlas {
                 return Ok(Output::Cancelled);
             };
             let snap = Snapshot::open(&p).map_err(|e| format!("无法打开快照\n{e}"))?;
-            Ok(Output::Opened(snap, p))
+            Ok(Output::Opened(snap, p, None))
         });
     }
+    pub(super) fn compare_files(&mut self, paths: Option<Vec<PathBuf>>) {
+        self.worker("正在对比快照", move || {
+            let Some(files) = paths.or_else(|| {
+                rfd::FileDialog::new()
+                    .set_title("选择两份同一台电脑、同一次开机期间的快照")
+                    .add_filter("RAM Atlas 快照", &["ratlas"])
+                    .pick_files()
+            }) else {
+                return Ok(Output::Cancelled);
+            };
+            let pair = compare::open_pair(&files)?;
+            Ok(Output::Opened(pair.later, pair.path, Some(pair.earlier)))
+        });
+    }
+
     fn finish(&mut self, result: TaskResult, w: &mut Window, cx: &mut Context<Self>) {
         match result {
             Ok(Output::Physical(p)) => {
@@ -455,17 +504,24 @@ impl Atlas {
                     self.rebuild();
                 }
             }
-            Ok(Output::Opened(snap, path)) => {
+            Ok(Output::Opened(snap, path, base)) => {
                 self.timer.cancel();
+                self.pending_sample = None;
                 self.paused = false;
                 self.panel = None;
                 let old = std::mem::replace(&mut self.snap, snap);
                 let prior = self.live.take().map_or(old, |(live, _)| live);
                 self.live = Some((prior, path));
-                self.base = None;
+                self.base = base;
+                self.filter = Default::default();
                 self.error = None;
-                self.navigate(self.view, w, cx);
-                self.note("已打开只读快照，定时清理已关闭");
+                if self.base.is_some() {
+                    self.navigate(View::Processes, w, cx);
+                    self.note("正在对比两份快照，定时清理已关闭。请确认两份快照来自同机同次开机。");
+                } else {
+                    self.navigate(self.view, w, cx);
+                    self.note("已打开只读快照，定时清理已关闭");
+                }
             }
             Ok(Output::Saved(p)) => self.note(format!("已保存到 {}", p.display())),
             Ok(Output::SettingsExported(p)) => {
@@ -604,12 +660,39 @@ impl Atlas {
         } else {
             self.interval
         };
+        if !away && self.table_dirty {
+            self.rebuild();
+            cx.notify();
+        }
+        if let Some(rx) = &self.pending_sample {
+            let ready = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("采样任务中断".into())),
+            };
+            if let Some(result) = ready {
+                self.pending_sample = None;
+                self.accept_sample(result, away && !self.headless);
+                if !away || self.headless {
+                    cx.notify();
+                }
+            }
+        }
         if self.live.is_none()
             && !self.paused
+            && self.pending_sample.is_none()
             && self.sampled.elapsed() >= Duration::from_secs(interval)
         {
-            self.sample();
-            cx.notify();
+            // At most one periodic query in flight. Pause, manual refresh and
+            // opening a capture drop its receiver so stale samples cannot win.
+            let (tx, rx) = mpsc::channel();
+            self.pending_sample = Some(rx);
+            self.sampled = Instant::now();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = tx.send(core::sample());
+                })
+                .detach();
         }
         let ready = self.tray_ready();
         if ready != self.last_tray_ready {
@@ -672,12 +755,16 @@ impl Atlas {
                     self.snap = snap;
                     self.message = None;
                     self.base = None;
+                    self.filter = Default::default();
                     self.paused = false;
                     self.sample();
                     self.navigate(self.view, w, cx);
                 }
             }
             Export => {
+                if self.table_dirty {
+                    self.rebuild();
+                }
                 let table = self.data.clone();
                 let order = self.order.clone();
                 let title = self.view.title();
@@ -832,7 +919,23 @@ impl Atlas {
                     self.note(e);
                 }
             }
-            Base => {
+            Compare => self.compare_files(None),
+            Filter(tab) if self.base.is_some() && self.view == View::Processes => {
+                self.filter = tab;
+                self.sort = tab.sort();
+                self.reorder();
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            Base if self.view == View::Processes => {
+                if self.base.is_none()
+                    && (self.live.is_some() || self.snap.system.processes.is_empty())
+                {
+                    self.note("当前无法设置基线，请返回实时并等待进程采集完成");
+                    cx.notify();
+                    return;
+                }
+                self.filter = Default::default();
+                self.horizontal = ScrollHandle::new();
                 self.base = if self.base.is_some() {
                     None
                 } else {

@@ -3,6 +3,7 @@
 mod accent;
 mod actions;
 mod core;
+mod compare;
 mod files;
 mod graphs;
 mod grid;
@@ -87,6 +88,8 @@ enum Cmd {
     CopyDiagnostics,
     OpenLink(prefs::Link),
     Base,
+    Compare,
+    Filter(compare::Filter),
     Clean(bool),
     Close,
     CloseHide,
@@ -107,7 +110,7 @@ enum Cmd {
 enum Output {
     Physical(Arc<Timed<physical::Physical>>),
     Files(Arc<Timed<files::FileScan>>),
-    Opened(Snapshot, PathBuf),
+    Opened(Snapshot, PathBuf, Option<Arc<core::Sample>>),
     Cleaned(timer::Outcome),
     Saved(PathBuf),
     SettingsExported(PathBuf),
@@ -161,10 +164,15 @@ struct Atlas {
     exact: Option<String>,
     snap: Snapshot,
     base: Option<Arc<core::Sample>>,
+    filter: compare::Filter,
+    counts: [usize; 5],
     live: Option<(Snapshot, PathBuf)>,
     paused: bool,
     interval: u64,
     sampled: Instant,
+    pending_sample: Option<Receiver<Result<core::Sample, String>>>,
+    table_dirty: bool,
+    recent: compare::Recent,
     tick_gen: u64,
     last_tick: Instant,
     interval_open: bool,
@@ -361,10 +369,15 @@ impl Atlas {
             exact: None,
             snap: Snapshot::default(),
             base: None,
+            filter: Default::default(),
+            counts: [0; 5],
             live: None,
             paused: false,
             interval,
             sampled: Instant::now(),
+            pending_sample: None,
+            table_dirty: false,
+            recent: Default::default(),
             tick_gen: 0,
             last_tick: Instant::now(),
             interval_open: false,

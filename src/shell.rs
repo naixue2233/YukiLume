@@ -121,7 +121,7 @@ impl Atlas {
             Review | Run => !self.can_review(),
             Batch(-1) => self.batch == 0,
             Batch(1) => self.batch + 1 >= self.batches(),
-            Save | Open | Export => self.job.is_some(),
+            Save | Open | Export | Compare => self.job.is_some(),
             Refresh => self.job.is_some() && (self.view.files() || self.view.physical()),
             _ => false,
         };
@@ -341,7 +341,16 @@ impl Atlas {
             .gap(px(3.))
             .child(bold(self.view.title(), 20., p.ink))
             .child(spacer());
+        if self.view == View::Processes {
+            bar = bar.child(self.btn(
+                "compare", Compare, "\u{e8c8}", if wide { "对比快照" } else { "" },
+                "选择两份快照对比进程  Ctrl+D", cx,
+            ));
+        }
         if offline {
+            if self.view == View::Processes && self.base.is_some() {
+                bar = bar.child(self.btn("clear-base", Base, "\u{e711}", "", "结束对比，保留较晚的快照", cx));
+            }
             bar = bar.child(self.btn("back", Live, "\u{e72b}", "返回实时", "", cx));
         } else {
             if self.view == View::Processes {
@@ -409,6 +418,35 @@ impl Atlas {
         }
         bar
     }
+    fn comparison_bar(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let mut bar = row().gap(px(3.)).flex_none().pb(px(10.)).flex_wrap();
+        for (i, tab) in compare::Filter::ALL.into_iter().enumerate() {
+            let selected = tab == self.filter;
+            let color = if selected { p.accent } else { p.muted };
+            bar = bar.child(
+                row()
+                    .id(("compare-filter", i))
+                    .rounded(px(5.))
+                    .px(px(9.))
+                    .h(px(29.))
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .when(selected, |b| b.bg(p.selected))
+                    .when(!selected, |b| b.hover(move |b| b.bg(p.hover)))
+                    .child(text(tab.label(), 13., if selected { color } else { p.ink }))
+                    .child(bold(self.counts[i].to_string(), 12., color))
+                    .on_click(cx.listener(move |a, _, w, cx| a.command(Filter(tab), w, cx))),
+            );
+        }
+        if width >= px(1050.) && let Some(old) = &self.base {
+            let used = |s: &core::Sample| s.total.saturating_sub(s.available) as i128;
+            let change = Cell::Change(used(&self.snap.system) - used(old)).display();
+            bar = bar.child(spacer()).child(text(format!("系统已用变化  {change}"), 13., p.muted));
+        }
+        bar
+    }
+
     pub(super) fn context_info(&self) -> String {
         let mut lines = Vec::new();
         if let Some((_, path)) = &self.live {
@@ -577,7 +615,7 @@ impl Atlas {
         } else if let Some(base) = &self.base
             && self.view == View::Processes
         {
-            format!("基线   {}", local_time(base.timestamp_ms, false))
+            format!("基线   {}", local_time(base.timestamp_ms, offline))
         } else if self.view.files()
             && let Some(f) = &self.snap.files
         {
@@ -836,6 +874,7 @@ impl Atlas {
             (_, "f5") => Refresh,
             (true, "s") => Save,
             (true, "o") => Open,
+            (true, "d") => Compare,
             (true, "e") => Export,
             (true, "f") if !compact(w.viewport_size()) && self.view != View::Overview => {
                 self.search.update(cx, |s, cx| s.focus(w, cx));
@@ -858,6 +897,7 @@ impl Atlas {
 }
 impl Render for Atlas {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.table_dirty && !self.hidden && tray::shown(w) { self.rebuild(); }
         let p = colors(self.dark);
         let s = w.viewport_size();
         let mini = compact(s);
@@ -874,7 +914,11 @@ impl Render for Atlas {
                     && !a.settings_open
                     && let Some(p) = paths.paths().first()
                 {
-                    a.open(Some(p.clone()));
+                    if paths.paths().len() > 1 {
+                        a.compare_files(Some(paths.paths().to_vec()));
+                    } else {
+                        a.open(Some(p.clone()));
+                    }
                     cx.notify();
                 }
             }))
@@ -932,7 +976,7 @@ impl Render for Atlas {
                         .min_h_0()
                         .w_full()
                         .child(
-                            graphs::overview(&self.snap, self.dark)
+                            graphs::overview(&self.snap, self.dark, self.live.is_none().then_some(&self.recent), cx)
                                 .w((s.width - px(if narrow { 97. } else { 223. })).max(px(780.)))
                                 .h((s.height - px(151.)).max(px(480.))),
                         ),
@@ -964,6 +1008,9 @@ impl Render for Atlas {
                             )
                             .pb(px(12.)),
                         );
+                    }
+                    if self.base.is_some() {
+                        content = content.child(self.comparison_bar(s.width, cx));
                     }
                 } else {
                     content = content.child(self.subbar(cx));

@@ -149,16 +149,6 @@ pub fn size_in(n: u64, style: UnitStyle) -> String {
     }
 }
 
-/// Applies the "hide system processes" preference to an already sorted
-/// process-table order. Session 0 contains Windows' own services and kernel
-/// processes; keeping this as a post-filter preserves row indices for every
-/// other table and selection path.
-pub fn visible_processes(order: Vec<usize>, processes: &[crate::core::Process]) -> Vec<usize> {
-    order
-        .into_iter()
-        .filter(|&id| processes.get(id).is_some_and(|p| p.session != 0))
-        .collect()
-}
 pub fn number(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -231,7 +221,9 @@ impl Cell {
     fn cmp(&self, b: &Self) -> Ordering {
         match (self, b) {
             (Text(a), Text(b)) => a.cmp(b),
-            (Bytes(a) | LowerBound(a), Bytes(b) | LowerBound(b)) | (Count(a), Count(b)) | (Address(a), Address(b)) => a.cmp(b),
+            (Bytes(a) | LowerBound(a), Bytes(b) | LowerBound(b))
+            | (Count(a), Count(b))
+            | (Address(a), Address(b)) => a.cmp(b),
             (Ratio(a), Ratio(b)) => a.total_cmp(b),
             (Change(a), Change(b)) => a.cmp(b),
             (Unknown, Unknown) => Ordering::Equal,
@@ -249,6 +241,7 @@ pub struct Table {
     pub headers: Vec<(&'static str, f32)>,
     pub rows: Vec<Vec<Cell>>,
     pub search: Vec<String>,
+    pub processes: Vec<crate::compare::Row>,
 }
 pub const BATCH: usize = 512;
 pub fn page_at(p: &physical::Physical, address: u64) -> Option<usize> {
@@ -262,7 +255,7 @@ pub fn page_at(p: &physical::Physical, address: u64) -> Option<usize> {
     None
 }
 impl Table {
-    fn push(&mut self, row: Vec<Cell>, search: String) {
+    pub(crate) fn push(&mut self, row: Vec<Cell>, search: String) {
         debug_assert_eq!(row.len(), self.headers.len());
         self.search.push(search.to_lowercase());
         self.rows.push(row);
@@ -300,51 +293,7 @@ impl Table {
                     }
                 }
             }
-            View::Processes => {
-                t.headers = vec![
-                    ("进程名", 188.),
-                    ("PID", 80.),
-                    ("工作集", 116.),
-                    ("私有工作集", 118.),
-                    ("私有提交", 116.),
-                    ("工作集峰值", 120.),
-                    ("缺页次数", 114.),
-                    ("线程", 76.),
-                    ("句柄", 82.),
-                    ("会话", 74.),
-                ];
-                if base.is_some() {
-                    t.headers.insert(3, ("工作集变化", 132.));
-                }
-                let previous: std::collections::HashMap<_, _> = base
-                    .into_iter()
-                    .flat_map(|s| s.processes.iter())
-                    .map(|p| ((p.pid, p.started), p.working_set))
-                    .collect();
-                for p in &sys.processes {
-                    let mut row = vec![
-                        text(&p.name),
-                        Count(p.pid as u64),
-                        Bytes(p.working_set),
-                        Bytes(p.private_ws),
-                        Bytes(p.private_commit),
-                        Bytes(p.peak_ws),
-                        Count(p.faults as u64),
-                        Count(p.threads as u64),
-                        Count(p.handles as u64),
-                        Count(p.session as u64),
-                    ];
-                    if base.is_some() {
-                        row.insert(
-                            3,
-                            previous.get(&(p.pid, p.started)).map_or(Missing, |old| {
-                                Change(p.working_set as i128 - *old as i128)
-                            }),
-                        );
-                    }
-                    t.push(row, format!("{} {}", p.name, p.pid));
-                }
-            }
+            View::Processes => t.add_processes(sys, base),
             View::Priority => {
                 t.headers = vec![
                     ("优先级", 134.),
@@ -522,7 +471,10 @@ impl Table {
         if sort.0 < self.headers.len() {
             order.sort_by(|&a, &b| {
                 let cmp = self.rows[a][sort.0].cmp(&self.rows[b][sort.0]);
-                if sort.1 { cmp.reverse() } else { cmp }
+                let is_blank = |i: usize| matches!(self.rows[i][sort.0], Missing | Unknown);
+                is_blank(a)
+                    .cmp(&is_blank(b))
+                    .then(if sort.1 { cmp.reverse() } else { cmp })
             });
         }
         order
@@ -539,7 +491,8 @@ impl Table {
                     .iter()
                     .take(64)
                     .any(|r| matches!(r[i], Bytes(_) | LowerBound(_) | Unknown | Change(_)))
-                    || *name == "工作集变化"
+                    || name.ends_with("变化")
+                    || *name == "基线工作集"
                 {
                     " (B)"
                 } else {
@@ -598,7 +551,7 @@ mod tests {
         current.processes[0].working_set += 3;
         snap.update(current);
         let t = Table::build(View::Processes, &snap, Some(&base), 0);
-        assert_eq!(t.order("", (2, true), None), [1, 0]);
+        assert_eq!(t.order("", (2, true), None), [1, 0, 2]);
         assert_eq!(t.order("a 7", (2, true), None), [0]);
         assert!(matches!(t.rows[1][3], Missing));
         assert!(matches!(t.rows[0][3], Change(3)));
@@ -627,7 +580,10 @@ mod tests {
         assert_eq!(size_in(3 * gib / 2, UnitStyle::Traditional), "1.50 GB");
         assert_eq!(size_in(3 * gib / 2, UnitStyle::Si), "1.6 GB");
         assert_eq!(size_in(16 * gib, UnitStyle::Si), "17.2 GB");
-        assert_eq!(size_in(512 * 1024 * 1024, UnitStyle::Traditional), "512.0 MB");
+        assert_eq!(
+            size_in(512 * 1024 * 1024, UnitStyle::Traditional),
+            "512.0 MB"
+        );
         assert_eq!(size_in(512 * 1024 * 1024, UnitStyle::Si), "536.9 MB");
     }
     #[test]
@@ -648,7 +604,19 @@ mod tests {
         })
         .collect();
         assert_eq!(
-            visible_processes(vec![3, 0, 2, 1], &processes),
+            {
+                let mut t = Table::default();
+                t.add_processes(
+                    &Sample {
+                        processes,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                let mut order = vec![3, 0, 2, 1];
+                t.filter_processes(&mut order, true, Default::default());
+                order
+            },
             [3, 1]
         );
     }

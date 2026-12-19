@@ -98,7 +98,7 @@ impl Snapshot {
             self.history.clear()
         }
         self.history
-            .retain(|x| s.timestamp_ms.saturating_sub(x.0) <= 120_000);
+            .retain(|x| x.0 != s.timestamp_ms && s.timestamp_ms.saturating_sub(x.0) <= 120_000);
         self.history
             .push((s.timestamp_ms, s.total.saturating_sub(s.available)));
         if self.history.len() > 256 {
@@ -109,13 +109,14 @@ impl Snapshot {
             self.standby_gaps.clear();
         }
         self.trends
-            .retain(|e| s.timestamp_ms.saturating_sub(e.0) <= 60_000);
+            .retain(|e| e.0 != s.timestamp_ms && s.timestamp_ms.saturating_sub(e.0) <= 60_000);
         self.trends.push((s.timestamp_ms, metrics(&s)));
         if self.trends.len() > 128 {
             self.trends.remove(0);
         }
         let earliest = self.trends[0].0;
-        self.standby_gaps.retain(|&t| t >= earliest && t != s.timestamp_ms);
+        self.standby_gaps
+            .retain(|&t| t >= earliest && t != s.timestamp_ms);
         if s.lists.is_none() {
             self.standby_gaps.push(s.timestamp_ms);
         }
@@ -183,10 +184,11 @@ impl Snapshot {
                     || file.shared > file.resident
                     || file.unknown > file.mapped
                     || file.resident > file.mapped - file.unknown
-                    || file
-                        .processes
-                        .iter()
-                        .any(|m| m.shared > m.resident || m.unknown > m.mapped || m.resident > m.mapped - m.unknown)
+                    || file.processes.iter().any(|m| {
+                        m.shared > m.resident
+                            || m.unknown > m.mapped
+                            || m.resident > m.mapped - m.unknown
+                    })
                 {
                     return Err(invalid());
                 }

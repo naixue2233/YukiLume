@@ -63,6 +63,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "compact.png",
             "short.png",
             "mini-timer.png",
+            "comparison.png",
         ]
         .into_iter()
         .enumerate()
@@ -90,6 +91,11 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 click(w, cx, 65., 156.);
                                 assert_eq!(entity.read(cx).view, View::Overview);
                             }
+                            2 => {
+                                click(w, cx, 1215., 280.);
+                                assert!(entity.read(cx).base.is_some(), "chart point sets baseline");
+                                assert_eq!(entity.read(cx).view, View::Processes);
+                            }
                             3 => {
                                 click(w, cx, 71., 737.);
                                 assert!(
@@ -103,6 +109,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                         entity.update(cx, |a, cx| {
                             match i {
                                 2 => {
+                                    a.command(Cmd::Base, w, cx);
                                     a.command(Cmd::Theme, w, cx);
                                     a.command(Cmd::Nav(View::Processes), w, cx);
                                 }
@@ -137,6 +144,15 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                     w.resize(size(px(424.), px(424.)));
                                     a.command(Cmd::Clean(true), w, cx);
                                 }
+                                10 => {
+                                    a.command(Cmd::Close, w, cx);
+                                    w.resize(size(px(1260.), px(802.)));
+                                    a.command(Cmd::Nav(View::Processes), w, cx);
+                                    a.command(Cmd::Base, w, cx);
+                                    a.command(Cmd::Filter(compare::Filter::Running), w, cx);
+                                    assert!(!a.order.is_empty());
+                                    a.command(Cmd::Filter(compare::Filter::All), w, cx);
+                                }
                                 _ => {}
                             }
                             assert!(!a.timer.enabled());
@@ -145,6 +161,13 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                     })
                     .unwrap()
             });
+            if i == 10 {
+                // The first full-size draw after a mini window starts the enter animation.
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                cx.update(|cx| {
+                    handle.update(cx, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+                });
+            }
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
@@ -168,6 +191,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                     entity.update(cx, |a, cx| {
                         a.command(Cmd::Close, w, cx);
                         w.resize(size(px(1260.), px(802.)));
+                        a.command(Cmd::Base, w, cx);
                         a.command(Cmd::ResetSettings, w, cx);
                         a.command(
                             Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),

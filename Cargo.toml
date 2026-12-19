@@ -1,6 +1,6 @@
 [package]
 name = "ramatlas"
-version = "0.3.2"
+version = "0.4.0-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"

@@ -1,9 +1,10 @@
 //! GPUI chart primitives. Plot x coordinates use sample timestamps, not frame counts.
 use crate::{
     accent,
-    model::{fraction, font_px, size as bytes},
+    model::{font_px, fraction, size as bytes},
     snapshot::{Snapshot, metrics},
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 #[derive(Clone, Copy)]
@@ -150,8 +151,13 @@ fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
     let now = s.system.timestamp_ms;
     let span = now.saturating_sub(first).clamp(4_000, 60_000);
     let missing = |t| metric == 3 && s.standby_gaps.binary_search(&t).is_ok();
-    let (lo, hi) = s.trends.iter().filter(|(t, _)| !missing(*t))
-        .fold((u64::MAX, 0), |(lo, hi), (_, v)| (lo.min(v[metric]), hi.max(v[metric])));
+    let (lo, hi) = s
+        .trends
+        .iter()
+        .filter(|(t, _)| !missing(*t))
+        .fold((u64::MAX, 0), |(lo, hi), (_, v)| {
+            (lo.min(v[metric]), hi.max(v[metric]))
+        });
     if lo > hi {
         return vec![];
     }
@@ -166,7 +172,10 @@ fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
                 segments.push(std::mem::take(&mut line));
             }
         } else {
-            line.push((age_position(now, t, span), fraction(v[metric] - floor, range)));
+            line.push((
+                age_position(now, t, span),
+                fraction(v[metric] - floor, range),
+            ));
         }
     }
     if !line.is_empty() {
@@ -290,11 +299,16 @@ fn history_span(s: &Snapshot) -> u64 {
         .unwrap_or(120_000)
 }
 
-fn history_panel(s: &Snapshot, c: Colors) -> Div {
+fn history_panel(
+    s: &Snapshot,
+    c: Colors,
+    recent: Option<&crate::compare::Recent>,
+    cx: &mut Context<crate::Atlas>,
+) -> Div {
     let sys = &s.system;
     let (lo, step) = percent_axis(s);
     let span = history_span(s);
-    let pts = s
+    let pts: Vec<_> = s
         .history
         .iter()
         .map(|(t, v)| {
@@ -305,6 +319,45 @@ fn history_panel(s: &Snapshot, c: Colors) -> Div {
             )
         })
         .collect();
+    // Give each timestamp the area up to the midpoint of its neighbours.
+    // Events bind to real sample times even when sampling intervals change.
+    let mut overlay = div().absolute().inset_0().mx(px(3.)).my(px(5.));
+    for (i, &(time, amount)) in s.history.iter().enumerate() {
+        let x = pts[i].0;
+        let start = if i == 0 {
+            (x - 0.018).max(0.)
+        } else {
+            (pts[i - 1].0 + x) * 0.5
+        };
+        let end = pts.get(i + 1).map_or(1., |p| (x + p.0) * 0.5);
+        let ready = recent.is_some_and(|r| r.find(time).is_some());
+        let action = if ready {
+            "  ·  单击对比进程"
+        } else {
+            ""
+        };
+        let tip = format!(
+            "{}  ·  {}{}",
+            crate::snapshot::local_time(time, false),
+            bytes(amount),
+            action
+        );
+        overlay = overlay.child(
+            div()
+                .id(("history-point", i))
+                .absolute()
+                .left(relative(start))
+                .w(relative((end - start).max(0.)))
+                .h_full()
+                .hover(move |v| v.bg(c.series[0].opacity(0.10)))
+                .tooltip(move |w, cx| crate::Tooltip::new(tip.clone()).build(w, cx))
+                .when(ready, |v| {
+                    v.cursor_pointer().on_click(cx.listener(move |a, _, w, cx| {
+                        a.compare_at(time, w, cx);
+                    }))
+                }),
+        );
+    }
     let used = sys.total.saturating_sub(sys.available);
     let mut axis = div()
         .flex()
@@ -341,6 +394,9 @@ fn history_panel(s: &Snapshot, c: Colors) -> Div {
                     13.,
                 )),
         )
+        .when(recent.is_some(), |v| {
+            v.child(label("单击采样点对比进程", c.muted, 12.))
+        })
         .child(label(
             format!("可用  {}", bytes(sys.available)),
             c.muted,
@@ -361,7 +417,9 @@ fn history_panel(s: &Snapshot, c: Colors) -> Div {
                     .flex_1()
                     .min_w_0()
                     .py(px(5.))
-                    .child(plot(vec![pts], c.series[0], Some(c.border))),
+                    .relative()
+                    .child(plot(vec![pts], c.series[0], Some(c.border)))
+                    .child(overlay),
             ),
         )
         .child(times)
@@ -474,7 +532,12 @@ fn process_panel(s: &Snapshot, c: Colors) -> Div {
     group("工作集排行", c).flex_grow(1.34).child(entries)
 }
 
-pub fn overview(s: &Snapshot, dark: bool) -> Div {
+pub fn overview(
+    s: &Snapshot,
+    dark: bool,
+    recent: Option<&crate::compare::Recent>,
+    cx: &mut Context<crate::Atlas>,
+) -> Div {
     let c = Colors::new(dark);
     div()
         .flex()
@@ -483,7 +546,7 @@ pub fn overview(s: &Snapshot, dark: bool) -> Div {
         .min_h(px(480.))
         .min_w_0()
         .gap(px(12.))
-        .child(history_panel(s, c))
+        .child(history_panel(s, c, recent, cx))
         .child(
             div()
                 .flex()
@@ -522,7 +585,11 @@ mod tests {
         let segments = spark_points(&saved, 3);
         assert_eq!(segments.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(spark_points(&saved, 0)[0].len(), 4);
-        s.update(Sample { timestamp_ms: 90_000, lists: Some(Default::default()), ..Default::default() });
+        s.update(Sample {
+            timestamp_ms: 90_000,
+            lists: Some(Default::default()),
+            ..Default::default()
+        });
         assert!(s.standby_gaps.is_empty());
     }
 

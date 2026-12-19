@@ -320,12 +320,7 @@ impl Scanner {
 
     /// Query in bounded batches so one large mapping cannot inflate working
     /// memory. PSAPI_WORKING_SET_EX_BLOCK bit 0 is Valid and bit 15 is Shared.
-    fn residency(
-        &mut self,
-        handle: HANDLE,
-        mut addr: usize,
-        mut count: usize,
-    ) -> (u64, u64, u64) {
+    fn residency(&mut self, handle: HANDLE, mut addr: usize, mut count: usize) -> (u64, u64, u64) {
         let mut known = 0;
         let (mut valid, mut shareable) = (0, 0);
         while count != 0 {
@@ -352,7 +347,11 @@ impl Scanner {
                 shareable += u64::from(flags & 0x8001 == 0x8001);
             }
         }
-        (known, valid * self.page as u64, shareable * self.page as u64)
+        (
+            known,
+            valid * self.page as u64,
+            shareable * self.page as u64,
+        )
     }
 }
 
@@ -375,12 +374,18 @@ mod tests {
     fn unavailable_batches_preserve_mapping_and_known_bytes() {
         let mut rows = HashMap::new();
         for (pid, known) in [(1, 4096), (2, 0)] {
-            let mut view = View { path: "a.dll".into(), ..Default::default() };
+            let mut view = View {
+                path: "a.dll".into(),
+                ..Default::default()
+            };
             view.add_region(8192, known, known, 0);
             view.record(&mut rows, pid, "a.exe");
         }
         let row = &rows["a.dll"];
-        assert_eq!((row.mapped, row.unknown, row.resident), (16384, 12288, 4096));
+        assert_eq!(
+            (row.mapped, row.unknown, row.resident),
+            (16384, 12288, 4096)
+        );
         assert_eq!(row.processes[1].unknown, row.processes[1].mapped);
     }
 

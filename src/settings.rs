@@ -873,6 +873,7 @@ impl Atlas {
             ("Ctrl+F", "搜索当前表格（在设置页中搜索设置）"),
             ("Ctrl+S", "保存快照"),
             ("Ctrl+O", "打开快照"),
+            ("Ctrl+D", "选择两份快照对比进程"),
             ("Ctrl+E", "导出当前表格为 CSV"),
             ("Ctrl+C", "复制选中的表格行"),
             ("Esc", "返回上一步、关闭对话框或清空搜索"),
@@ -1505,7 +1506,7 @@ impl Atlas {
         }
 
         if self.setting_matches(
-            "快捷键 键盘 按键 快捷键说明 shortcuts keys F5 Ctrl+S Ctrl+O Ctrl+E Ctrl+C Esc 托盘",
+            "快捷键 键盘 按键 快捷键说明 shortcuts keys F5 Ctrl+S Ctrl+O Ctrl+D Ctrl+E Ctrl+C Esc 托盘",
         ) {
             cards.push(self.setting_card_body(
                 p,

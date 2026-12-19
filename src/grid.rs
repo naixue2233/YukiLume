@@ -120,7 +120,7 @@ fn width_at_100(view: View, name: &str, preferred: f32) -> f32 {
         "线程" | "会话" => 63.,
         "句柄" => 70.,
         "缺页次数" => 102.,
-        "工作集变化" => 118.,
+        "工作集变化" | "私有提交变化" | "私有工作集变化" | "基线工作集" => preferred,
         _ => 106.,
     }
 }
@@ -314,6 +314,8 @@ impl Atlas {
             match cell {
                 Cell::Change(delta) if *delta > 0 => part = part.text_color(colors.increase),
                 Cell::Change(delta) if *delta < 0 => part = part.text_color(colors.decrease),
+                Cell::Text(_) if name == "状态" && label == "新启动" => part = part.text_color(colors.accent),
+                Cell::Text(_) if name == "状态" && label == "已退出" => part = part.text_color(colors.muted),
                 Cell::Missing | Cell::Bytes(0) => part = part.text_color(colors.muted),
                 Cell::Bytes(bytes)
                     if view == View::Processes && !selected && self.prefs.heat =>
