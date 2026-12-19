@@ -14,11 +14,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
-    System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey,
-        RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    },
     UI::{
         Input::KeyboardAndMouse::{
             MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_R, VK_SPACE,
@@ -39,14 +34,12 @@ pub const REPO_URL: &str = "https://github.com/naixue2233/ram-atlas";
 pub const ISSUES_URL: &str = "https://github.com/naixue2233/ram-atlas/issues";
 pub const README_URL: &str = "https://github.com/naixue2233/ram-atlas#readme";
 
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "RAM Atlas";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
     Repo,
     Issues,
     Readme,
+    StartupApps,
 }
 
 impl Link {
@@ -55,6 +48,7 @@ impl Link {
             Self::Repo => REPO_URL,
             Self::Issues => ISSUES_URL,
             Self::Readme => README_URL,
+            Self::StartupApps => "ms-settings:startupapps",
         }
     }
 }
@@ -73,7 +67,7 @@ pub enum Change {
     StartView(View),
     Interval(u64),
     BackgroundInterval(u64),
-    AutoStart(bool),
+    AutoStart(crate::login::Mode),
     CloseBehavior(CloseBehavior),
     Notify(bool),
     TrayPercent(bool),
@@ -278,9 +272,6 @@ pub struct Prefs {
     pub hotkey: Hotkey,
     pub sidebar_collapsed: bool,
     pub pinned: bool,
-    /// Login startup is read back from the registry; never serialize it.
-    #[serde(skip)]
-    pub auto_start: bool,
 }
 
 fn default_true() -> bool {
@@ -328,7 +319,6 @@ impl Default for Prefs {
             hotkey: Hotkey::Off,
             sidebar_collapsed: false,
             pinned: false,
-            auto_start: false,
         }
     }
 }
@@ -509,7 +499,6 @@ pub fn reset_file(path: &Path) -> Result<(), String> {
 
 fn write_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
     let mut clean = prefs.clone();
-    clean.auto_start = false;
     clean.sanitize();
     let file = ConfigFile {
         version: CONFIG_VERSION,
@@ -524,7 +513,6 @@ fn write_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
 /// Exports portable settings. Login startup is local state and is omitted.
 pub fn export(prefs: &Prefs, path: &Path) -> Result<(), String> {
     let mut clean = prefs.clone();
-    clean.auto_start = false;
     clean.sanitize();
     let file = ConfigFile {
         version: CONFIG_VERSION,
@@ -547,7 +535,6 @@ pub fn import(path: &Path) -> Result<Prefs, String> {
         ));
     }
     let mut prefs = file.settings;
-    prefs.auto_start = false;
     prefs.sanitize();
     Ok(prefs)
 }
@@ -623,109 +610,8 @@ pub fn font_missing(prefs: &Prefs, choices: &[String]) -> bool {
         .is_some_and(|family| !choices.iter().any(|choice| choice == family))
 }
 
-pub fn auto_start_command_for(exe: &Path) -> String {
-    format!("\"{}\" --hidden", exe.display())
-}
-
-pub fn auto_start_command() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位程序路径：{e}"))?;
-    Ok(auto_start_command_for(&exe))
-}
-
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn open_run_key(access: u32) -> Result<HKEY, String> {
-    let mut key: HKEY = std::ptr::null_mut();
-    let subkey = wide(RUN_KEY);
-    let err = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, access, &mut key) };
-    if err == ERROR_SUCCESS {
-        Ok(key)
-    } else {
-        Err(format!("无法打开开机启动注册表项（错误码 {err}）"))
-    }
-}
-
-/// Writes or removes the per-user `Run` entry that launches RAM Atlas hidden.
-pub fn set_auto_start(enable: bool) -> Result<(), String> {
-    let key = open_run_key(KEY_SET_VALUE)?;
-    let value = wide(RUN_VALUE);
-    let result = if enable {
-        let command = auto_start_command()?;
-        let command = wide(&command);
-        unsafe {
-            RegSetValueExW(
-                key,
-                value.as_ptr(),
-                0,
-                REG_SZ,
-                command.as_ptr().cast(),
-                (command.len() * 2) as u32,
-            )
-        }
-    } else {
-        let err = unsafe { RegDeleteValueW(key, value.as_ptr()) };
-        if err == ERROR_FILE_NOT_FOUND {
-            ERROR_SUCCESS
-        } else {
-            err
-        }
-    };
-    unsafe { RegCloseKey(key) };
-    if result == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("无法更新开机启动项（错误码 {result}）"))
-    }
-}
-
-/// Whether the current executable is registered for login startup.
-pub fn auto_start_enabled() -> bool {
-    let Ok(expected) = auto_start_command() else {
-        return false;
-    };
-    let Ok(key) = open_run_key(KEY_QUERY_VALUE) else {
-        return false;
-    };
-    let value = wide(RUN_VALUE);
-    let mut kind = 0u32;
-    let mut size = 0u32;
-    let err = unsafe {
-        RegQueryValueExW(
-            key,
-            value.as_ptr(),
-            std::ptr::null(),
-            &mut kind,
-            std::ptr::null_mut(),
-            &mut size,
-        )
-    };
-    if err != ERROR_SUCCESS || kind != REG_SZ || size < 2 {
-        unsafe { RegCloseKey(key) };
-        return false;
-    }
-    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
-    let mut read = size;
-    let err = unsafe {
-        RegQueryValueExW(
-            key,
-            value.as_ptr(),
-            std::ptr::null(),
-            &mut kind,
-            buffer.as_mut_ptr().cast(),
-            &mut read,
-        )
-    };
-    unsafe { RegCloseKey(key) };
-    if err != ERROR_SUCCESS {
-        return false;
-    }
-    let end = buffer
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end]).eq_ignore_ascii_case(&expected)
 }
 
 fn shell_execute(verb: &str, target: &str) -> Result<(), String> {
@@ -802,7 +688,6 @@ mod tests {
         assert_eq!(loaded.interval, defaults.interval);
         assert_eq!(loaded.background_interval, defaults.background_interval);
         assert_eq!(loaded.start_view, View::Processes);
-        assert!(!loaded.auto_start);
 
         let legacy = r#"{"version":1,"settings":{"theme":"dark","interval":5}}"#;
         fs::write(&path, legacy).unwrap();
@@ -942,7 +827,6 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("export.json");
         let mut prefs = Prefs::default();
-        prefs.auto_start = true;
         prefs.theme = ThemePref::Dark;
         prefs.font = Some("Segoe UI".into());
         prefs.hide_system = true;
@@ -950,7 +834,6 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("auto_start"));
         let imported = import(&path).unwrap();
-        assert!(!imported.auto_start);
         assert_eq!(imported.theme, ThemePref::Dark);
         assert_eq!(imported.font.as_deref(), Some("Segoe UI"));
         assert!(imported.hide_system);
@@ -997,15 +880,6 @@ mod tests {
         prefs.font = Some("Missing Font".into());
         assert_eq!(resolve_font(&prefs, &choices), DEFAULT_FONT);
         assert!(font_missing(&prefs, &choices));
-    }
-
-    #[test]
-    fn autostart_command_quotes_paths_with_spaces() {
-        let command = auto_start_command_for(Path::new(r"C:\Program Files\RAM Atlas\ramatlas.exe"));
-        assert_eq!(
-            command,
-            r#""C:\Program Files\RAM Atlas\ramatlas.exe" --hidden"#
-        );
     }
 
     #[test]

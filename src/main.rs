@@ -9,6 +9,7 @@ mod graphs;
 mod grid;
 mod icons;
 mod insights;
+mod login;
 mod maintenance;
 mod modal;
 mod motion;
@@ -142,6 +143,10 @@ struct Atlas {
     admin: bool,
     tray: Option<Tray>,
     prefs: Prefs,
+    login: login::State,
+    login_instance: Option<login::Instance>,
+    starting_in_tray: bool,
+    tray_seen: bool,
     fonts: Vec<String>,
     system_dark: bool,
     headless: bool,
@@ -214,6 +219,7 @@ impl Atlas {
         cx: &mut Context<Self>,
         headless: bool,
         start_hidden: bool,
+        login_instance: Option<login::Instance>,
     ) -> Self {
         let (mut prefs, settings_error) = if headless {
             (Prefs::default(), None)
@@ -224,9 +230,6 @@ impl Atlas {
             }
         };
         prefs.sanitize();
-        if !headless {
-            prefs.auto_start = prefs::auto_start_enabled();
-        }
         let system_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -370,6 +373,10 @@ impl Atlas {
             accent_error: None,
             last_hotkey: None,
             hidden: start_hidden,
+            starting_in_tray: start_hidden,
+            tray_seen: last_tray_ready,
+            login: login::State::default(),
+            login_instance,
             close_remember: false,
             notifications,
             hide_notice_shown: false,
@@ -427,6 +434,9 @@ impl Atlas {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.ensure_ticker(window, cx);
+                if this.settings_open {
+                    this.refresh_login(cx);
+                }
             } else {
                 this.cancel_pick(window, cx);
             }
@@ -457,9 +467,23 @@ fn main() {
             windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
     }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let check = args.iter().any(|arg| arg == "--check");
+    let start_hidden = args.iter().any(|arg| arg == "--hidden");
+    let preview = cfg!(feature = "preview") && std::env::var_os("ATLAS_PREVIEW").is_some();
+    let hidden = !check && !preview && start_hidden;
+    let automatic = start_hidden || args.iter().any(|arg| arg == "--login");
+    let login_instance = if !check && !preview && (automatic || args.is_empty()) {
+        match login::Instance::start(automatic) {
+            Ok(instance) => instance,
+            Err(()) => return, // The session already has an automatic launch.
+        }
+    } else {
+        None
+    };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             gpui_kit::component::set_locale("zh-CN");
             icons::detect(cx);
@@ -469,11 +493,6 @@ fn main() {
                 }
             })
             .detach();
-            let args: Vec<_> = std::env::args_os().skip(1).collect();
-            let check = args.iter().any(|arg| arg == "--check");
-            let start_hidden = args.iter().any(|arg| arg == "--hidden");
-            let preview = cfg!(feature = "preview") && std::env::var_os("ATLAS_PREVIEW").is_some();
-            let hidden = !check && !preview && start_hidden;
             let mut dims = size(px(1260.), px(802.));
             if !preview && let Some(d) = cx.primary_display() {
                 let screen = d.bounds().size;
@@ -489,7 +508,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             let result = gpui_kit::open_window(options, cx, |w, cx| {
-                cx.new(|cx| Atlas::new(w, cx, preview || check, hidden))
+                cx.new(|cx| Atlas::new(w, cx, preview || check, hidden, login_instance))
             });
             match result {
                 Ok((_handle, _entity)) => {

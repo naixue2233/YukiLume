@@ -126,9 +126,20 @@ fn color_dot(p: Palette, value: u32) -> Div {
 }
 
 impl Atlas {
+    pub(super) fn refresh_login(&mut self, cx: &mut Context<Self>) {
+        if !self.headless {
+            let state = login::status();
+            if state != self.login {
+                self.login = state;
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         self.settings_open = true;
+        self.refresh_login(cx);
         self.picker.expanded = false;
         self.settings_confirm = None;
         w.focus(&self.focus, cx);
@@ -142,6 +153,9 @@ impl Atlas {
         cx: &mut Context<Self>,
     ) {
         self.settings_section = section;
+        if section == Section::Background {
+            self.refresh_login(cx);
+        }
         self.picker.expanded = false;
         self.settings_confirm = None;
         if !self.settings_query.is_empty() {
@@ -326,17 +340,19 @@ impl Atlas {
                     self.sync_tray(w);
                 }
             }
-            Change::AutoStart(enabled) => {
+            Change::AutoStart(mode) => {
                 if self.headless {
                     return;
                 }
-                match prefs::set_auto_start(enabled) {
-                    Ok(()) => {
-                        self.prefs.auto_start = enabled;
-                    }
-                    Err(e) => {
-                        self.note(e);
-                    }
+                let result = login::set(&self.login, mode);
+                self.refresh_login(cx);
+                match result {
+                    Ok(()) => self.note(match mode {
+                        login::Mode::Off => "已移除当前账户的登录启动项",
+                        login::Mode::Tray => "已登记登录启动，下次登录时在托盘运行",
+                        login::Mode::Window => "已登记登录启动，下次登录时显示主窗口",
+                    }),
+                    Err(e) => self.note(e),
                 }
             }
             Change::CloseBehavior(behavior) => {
@@ -374,7 +390,6 @@ impl Atlas {
     }
 
     pub(super) fn apply_import(&mut self, mut imported: Prefs, w: &mut Window, cx: &mut Context<Self>) {
-        imported.auto_start = self.prefs.auto_start;
         imported.sanitize();
         if !self.headless && let Err(e) = prefs::save(&imported) {
             self.settings_error = Some(e.clone());
@@ -404,12 +419,12 @@ impl Atlas {
         self.settings_error = None;
         self.prefs = Prefs::default();
         self.picker.expanded = false;
-        if !self.headless && let Err(e) = prefs::set_auto_start(false) {
-            self.prefs.auto_start = prefs::auto_start_enabled();
-            self.note(format!("偏好已重置，无法移除开机启动项：{e}"));
+        if !self.headless && let Err(e) = login::reset() {
+            self.note(format!("偏好已重置。{e}"));
         } else {
             self.note("已恢复默认设置");
         }
+        self.refresh_login(cx);
         self.accent_error = None;
         self.sync_accent_input(w, cx);
         self.apply_live(w, cx);
@@ -1178,23 +1193,47 @@ impl Atlas {
         cards
     }
 
+    fn login_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        use login::{Mode, State};
+        let switch = |mode| Cmd::Set(Change::AutoStart(mode));
+        let mut body = row().w_full().flex_wrap().gap(px(8.));
+        let desc = match &self.login {
+            State::Off | State::Current(_) => {
+                let options = [
+                    ("关闭", self.login == State::Off, switch(Mode::Off)),
+                    ("启动到托盘", self.login == State::Current(Mode::Tray), switch(Mode::Tray)),
+                    ("显示主窗口", self.login == State::Current(Mode::Window), switch(Mode::Window)),
+                ];
+                body = body.child(self.setting_choices(p, "settings-autostart", &options, px(300.), cx));
+                self.setting_desc(p, match self.login {
+                    State::Off => "仅对当前账户生效。选择启动方式后，将在下次登录 Windows 时运行。",
+                    State::Current(Mode::Tray) => "已登记托盘启动。单击托盘图标可打开窗口。若未启动，请检查 Windows 启动应用。",
+                    _ => "已登记窗口启动。登录后显示下方选定的启动页面。若未启动，请检查 Windows 启动应用。",
+                })
+            }
+            State::Other { path, mode } => {
+                let caption = if *mode == Mode::Tray { "托盘" } else { "窗口" };
+                let full_path = path.clone();
+                body = body
+                    .child(self.secondary_button(p, "login-repair", switch(*mode), "改用当前路径", cx))
+                    .child(self.secondary_button(p, "login-remove", switch(Mode::Off), "移除启动项", cx));
+                self.setting_desc(p, format!("启动项指向其他程序路径。改用当前路径将保留{caption}启动方式。"))
+                    .child(div().id("login-other-path").truncate().child(path.clone())
+                        .tooltip(move |w, cx| Tooltip::new(full_path.clone()).build(w, cx)))
+            }
+            State::Unknown => self.setting_desc(p, "同名启动项的命令无法识别。已保留原值，请在 Windows 中检查。"),
+            State::Unavailable(error) => self.setting_desc(p, error.clone()),
+        };
+        body = body.child(self.secondary_button(
+            p, "login-windows", Cmd::OpenLink(Link::StartupApps), "Windows 启动应用", cx,
+        ));
+        self.setting_card_body(p, "登录 Windows 时启动", desc, body)
+    }
+
     fn background_cards(&self, p: Palette, stacked: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let mut cards = Vec::new();
-        if self.setting_matches("登录 Windows 时启动 开机启动 自启动 startup autostart login") {
-            let desc = self.setting_desc(
-                p,
-                "登录 Windows 时以隐藏方式启动，在托盘运行。仅对当前程序路径有效；移动程序后需重新开启。",
-            );
-            let control = self
-                .setting_toggle(
-                    p,
-                    "settings-autostart",
-                    self.prefs.auto_start,
-                    Cmd::Set(Change::AutoStart(!self.prefs.auto_start)),
-                    cx,
-                )
-                .into_any_element();
-            cards.push(self.setting_card(p, stacked, "登录 Windows 时启动", desc, Some(control)));
+        if self.setting_matches("登录 Windows 时启动 开机启动 自启动 自启 启动到托盘 显示主窗口 启动应用 修复路径 startup autostart login") {
+            cards.push(self.login_card(p, cx));
         }
 
         if self.setting_matches(
@@ -1215,7 +1254,7 @@ impl Atlas {
             cards.push(self.setting_card_body(
                 p,
                 "启动页面",
-                self.setting_desc(p, "启动时默认显示的页面。选择物理页或文件视图时，会在启动后自动开始扫描。"),
+                self.setting_desc(p, "打开窗口时默认显示的页面。从托盘启动时，物理页和文件扫描会等到首次打开窗口。"),
                 chips,
             ));
         }
@@ -1644,7 +1683,7 @@ impl Atlas {
                 Some(
                     div().w(px(340.)).flex_none().child(self.confirm_row(
                         p,
-                        "将备份原配置、恢复默认设置并移除开机启动项。当前定时清理、快照和打开的只读快照不会改变。",
+                        "将备份原配置、恢复默认设置并移除当前程序的登录启动项。当前定时清理、快照和打开的只读快照不会改变。",
                         "恢复默认",
                         Cmd::ResetSettings,
                         cx,

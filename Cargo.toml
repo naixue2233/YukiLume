@@ -1,6 +1,6 @@
 [package]
 name = "ramatlas"
-version = "0.3.3"
+version = "0.3.4-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
@@ -15,6 +15,7 @@ serde = {version="1", features=["derive","rc"]}
 serde_json = "1"
 flate2 = "1"
 tempfile = "3"
+winreg = "0.56"
 windows-sys = {version="0.61.2", features=[
   "Win32_Foundation", "Win32_Security", "Win32_System_ProcessStatus",
   "Win32_System_Threading", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp",

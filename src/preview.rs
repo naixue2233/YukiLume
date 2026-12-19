@@ -346,6 +346,9 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "accent-wheel-light.png",
             "accent-wheel-narrow.png",
             "palette-library.png",
+            "login-tray.png",
+            "login-moved.png",
+            "login-small.png",
         ]
         .into_iter()
         .enumerate()
@@ -601,6 +604,25 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                     assert_eq!(a.prefs.accent_color, "#4F8EF7");
                                 });
                             }
+                            29..=31 => {
+                                entity.update(cx, |a, cx| {
+                                    assert!(a.headless);
+                                    a.command(Cmd::SettingsSection(settings::Section::Background), w, cx);
+                                    a.message = None;
+                                    a.login = match i {
+                                        29 => login::State::Current(login::Mode::Tray),
+                                        30 => login::State::Other {
+                                            path: r"D:\Apps\RAM Atlas\RAM-Atlas-GPUI.exe".into(),
+                                            mode: login::Mode::Tray,
+                                        },
+                                        _ => {
+                                            w.resize(size(px(448.), px(520.)));
+                                            login::State::Current(login::Mode::Window)
+                                        }
+                                    };
+                                    cx.notify();
+                                });
+                            }
                             _ => {}
                         }
                         w.draw(cx).clear(cx);
@@ -627,6 +649,8 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             handle
                 .update(cx, |_, w, cx| {
                     entity.update(cx, |a, cx| {
+                        w.resize(size(px(1260.), px(802.)));
+                        a.login = login::State::Off;
                         a.command(Cmd::ResetSettings, w, cx);
                         a.command(
                             Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),

@@ -3,6 +3,17 @@ use crate::accent;
 use std::sync::mpsc::TryRecvError;
 
 const TRAY_LOST_GRACE: Duration = Duration::from_secs(10);
+const LOGIN_TRAY_GRACE: Duration = Duration::from_secs(45);
+
+fn tray_grace(starting: bool, alive: bool) -> Duration {
+    if !alive {
+        Duration::ZERO
+    } else if starting {
+        LOGIN_TRAY_GRACE
+    } else {
+        TRAY_LOST_GRACE
+    }
+}
 /// Two independent clocks drive the UI tick. One is enough in normal use; the
 /// second keeps sampling alive if a single timer future is ever lost (for
 /// example across a sleep/resume cycle), and both are replaced on recovery.
@@ -135,9 +146,14 @@ impl Atlas {
     pub(super) fn show_main(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         tray::visible(w, true);
         w.activate_window();
+        let first_show = self.hidden && self.starting_in_tray;
         self.hidden = false;
+        self.starting_in_tray = false;
         self.tray_lost = None;
         self.ensure_ticker(w, cx);
+        if first_show {
+            self.prepare_start();
+        }
         if self.live.is_none()
             && !self.paused
             && self.sampled.elapsed() >= Duration::from_secs(self.interval)
@@ -239,7 +255,7 @@ impl Atlas {
     /// Runs any work the initial view needs, e.g. a physical/files scan when
     /// the user chose such a view as their startup page.
     pub(super) fn prepare_start(&mut self) {
-        if self.needs_scan() {
+        if !self.hidden && self.needs_scan() {
             self.refresh();
         }
     }
@@ -267,7 +283,7 @@ impl Atlas {
         }
         self.sampled = Instant::now();
         self.pending_sample = None;
-        self.accept_sample(core::sample(), false);
+        self.accept_sample(core::sample(), self.hidden);
     }
 
     fn accept_sample(&mut self, result: Result<core::Sample, String>, away: bool) {
@@ -582,6 +598,9 @@ impl Atlas {
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
+        if self.login_instance.as_ref().is_some_and(login::Instance::show_requested) {
+            self.show_main(w, cx);
+        }
         if self.live.is_none()
             && self.view == View::Processes
             && !self.settings_open
@@ -732,6 +751,7 @@ impl Atlas {
                 .detach();
         }
         let ready = self.tray_ready();
+        self.tray_seen |= ready;
         if ready != self.last_tray_ready {
             self.last_tray_ready = ready;
             cx.notify();
@@ -745,7 +765,8 @@ impl Atlas {
         // hidden, bring the window back rather than leaving no way to reach it.
         if self.hidden && !ready {
             let since = *self.tray_lost.get_or_insert_with(Instant::now);
-            if since.elapsed() >= TRAY_LOST_GRACE {
+            let waiting = self.starting_in_tray && !self.tray_seen;
+            if since.elapsed() >= tray_grace(waiting, self.tray.as_ref().is_some_and(Tray::is_alive)) {
                 self.tray_lost = None;
                 self.show_main(w, cx);
                 self.note("系统托盘不可用，已恢复窗口");
@@ -1156,5 +1177,17 @@ impl Atlas {
             w.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::{Duration, tray_grace};
+    #[test]
+    fn tray_timeout_is_longer_only_while_waiting_for_explorer() {
+        assert_eq!(tray_grace(true, true), Duration::from_secs(45));
+        assert_eq!(tray_grace(false, true), Duration::from_secs(10));
+        assert_eq!(tray_grace(true, false), Duration::ZERO);
+        assert_eq!(tray_grace(false, false), Duration::ZERO);
     }
 }
