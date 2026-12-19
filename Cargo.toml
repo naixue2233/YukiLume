@@ -1,10 +1,10 @@
 [package]
-name = "ramatlas"
-version = "0.3.4-dev"
+name = "yukilume"
+version = "0.4.0-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
-description = "RAM Atlas - Windows physical memory inspector"
+description = "YukiLume - Windows physical memory inspector"
 
 [dependencies]
 gpui-kit = "=0.12.0"
@@ -29,6 +29,7 @@ windows-sys = {version="0.61.2", features=[
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.15", default-features = false }
 
 [build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 winresource = "0.1"
 
 [profile.release]

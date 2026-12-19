@@ -2,8 +2,8 @@
 
 mod accent;
 mod actions;
-mod core;
 mod compare;
+mod core;
 mod files;
 mod graphs;
 mod grid;
@@ -12,8 +12,9 @@ mod insights;
 mod login;
 mod maintenance;
 mod modal;
-mod motion;
 mod model;
+mod monitor;
+mod motion;
 mod native_icons;
 mod physical;
 mod picker;
@@ -25,7 +26,9 @@ mod roundtrip;
 mod settings;
 mod shell;
 mod snapshot;
+mod studio;
 mod swatches;
+mod timeline;
 mod timer;
 mod tray;
 
@@ -63,6 +66,7 @@ enum Panel {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Cmd {
+    Studio(studio::Edit),
     Nav(View),
     Collapse,
     Refresh,
@@ -121,6 +125,7 @@ enum Cmd {
 enum Output {
     Physical(Arc<Timed<physical::Physical>>),
     Files(Arc<Timed<files::FileScan>>),
+    VerifiedPair(compare::Pair),
     Opened(Snapshot, PathBuf, Option<Arc<core::Sample>>),
     Cleaned(timer::Outcome),
     Saved(PathBuf),
@@ -197,6 +202,8 @@ struct Atlas {
     pending_sample: Option<Receiver<Result<core::Sample, String>>>,
     table_dirty: bool,
     recent: compare::Recent,
+    monitor: monitor::Monitor,
+    studio: studio::Studio,
     tick_gen: u64,
     last_tick: Instant,
     interval_open: bool,
@@ -248,7 +255,7 @@ impl Atlas {
         model::set_unit_style(prefs.units);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        window.set_window_title("RAM Atlas");
+        window.set_window_title("YukiLume");
         tray::icon(window);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -266,9 +273,7 @@ impl Atlas {
             // the previous page (rather than being swallowed by the input).
             InputState::new(window, cx).placeholder("搜索设置")
         });
-        let font_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索字体")
-        });
+        let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索字体"));
         let accent_input = cx.new(|cx| InputState::new(window, cx).placeholder("#4F8EF7"));
         minutes.update(cx, |s, cx| s.set_value("15", window, cx));
         accent_input.update(cx, |s, cx| {
@@ -311,13 +316,15 @@ impl Atlas {
             }
         })
         .detach();
-        cx.subscribe_in(&accent_input, window, |this, _, ev: &InputEvent, w, cx| {
-            match ev {
+        cx.subscribe_in(
+            &accent_input,
+            window,
+            |this, _, ev: &InputEvent, w, cx| match ev {
                 InputEvent::Change => this.accent_error = None,
                 InputEvent::PressEnter { .. } => this.command(Cmd::ApplyAccent, w, cx),
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             let system_dark = matches!(
@@ -345,8 +352,8 @@ impl Atlas {
         let notifications = prefs.notify;
         let mut atlas = Self {
             logo: Arc::new(gpui_kit::Image::from_bytes(
-                ImageFormat::Ico,
-                include_bytes!(concat!(env!("OUT_DIR"), "/atlas.ico")).to_vec(),
+                ImageFormat::Png,
+                include_bytes!("../assets/yuki.png").to_vec(),
             )),
             dark,
             collapsed,
@@ -411,6 +418,8 @@ impl Atlas {
             pending_sample: None,
             table_dirty: false,
             recent: Default::default(),
+            monitor: Default::default(),
+            studio: Default::default(),
             tick_gen: 0,
             last_tick: Instant::now(),
             interval_open: false,
@@ -450,6 +459,9 @@ impl Atlas {
         .detach();
         cx.observe_window_bounds(window, |this, window, _| {
             this.dpi_scale = window.scale_factor();
+            if this.prefs.studio.snap && !this.headless && shell::compact(window.viewport_size()) {
+                this.studio.last_bounds = Some((Instant::now(), true));
+            }
         })
         .detach();
         if pinned {
@@ -502,7 +514,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, dims, cx))),
                 window_background: WindowBackgroundAppearance::MicaBackdrop,
-                window_min_size: Some(size(px(424.), px(424.))),
+                window_min_size: Some(size(px(424.), px(310.))),
                 show: !preview && !check && !hidden,
                 focus: !preview && !check && !hidden,
                 ..TitleBar::window_options()
@@ -563,7 +575,7 @@ fn main() {
                         std::process::exit(1);
                     }
                     rfd::MessageDialog::new()
-                        .set_title("RAM Atlas")
+                        .set_title("YukiLume")
                         .set_level(rfd::MessageLevel::Error)
                         .set_description(format!("无法创建 GPUI 窗口，请检查图形驱动。\n{e:#}"))
                         .show();

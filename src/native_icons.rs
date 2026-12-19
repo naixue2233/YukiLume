@@ -32,9 +32,9 @@ pub fn percentage(total: u64, available: u64) -> Option<u8> {
     })
 }
 
-// Rasterize digits on an opaque high-contrast tile. The height in an ICO DIB
+// Rasterize either a dot grid or digits on a high-contrast tile. The height in an ICO DIB
 // includes the bottom-up bitmap and a zeroed monochrome AND mask.
-pub fn meter(percent: u8, size: i32) -> Option<OwnedIcon> {
+pub(super) fn meter_pixels(percent: u8, size: i32, dots: bool) -> Vec<u32> {
     const NUMBERS: [[u8; 5]; 10] = [
         [7, 5, 5, 5, 7],
         [2, 6, 2, 2, 7],
@@ -51,6 +51,53 @@ pub fn meter(percent: u8, size: i32) -> Option<OwnedIcon> {
     let n = size.clamp(16, 64) as usize;
     let mut dib = vec![0u32; 10 + n * n + n.div_ceil(32) * n];
     dib[..5].copy_from_slice(&[40, n as u32, n as u32 * 2, 0x00200001, 0]);
+    if dots {
+        // Four independent cells per row stay aligned at 100%, 125% and 150% DPI.
+        let lit = (usize::from(percent.min(100)) * 16 + 50) / 100;
+        let pitch = (n - 1) / 4;
+        let gap = (n / 15).max(1);
+        let side = pitch - gap;
+        let inset = (n - (pitch * 4 - gap)) / 2;
+        for y in 0..n {
+            for x in 0..n {
+                let radius = (n / 5) as f32;
+                let dx = (radius - 0.5 - x.min(n - 1 - x) as f32).max(0.);
+                let dy = (radius - 0.5 - y.min(n - 1 - y) as f32).max(0.);
+                let dist = dx.hypot(dy);
+                if dist > radius {
+                    continue;
+                }
+                let mut color =
+                    if dist > radius - 1. || x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+                        0xff47576b
+                    } else {
+                        0xff172130
+                    };
+                if x >= inset && y >= inset {
+                    let (u, v) = (x - inset, y - inset);
+                    if u / pitch < 4 && v / pitch < 4 && u % pitch < side && v % pitch < side {
+                        let index = v / pitch * 4 + u / pitch;
+                        let corner = |t: usize| t % pitch == 0 || t % pitch == side - 1;
+                        if side < 4 || !corner(u) || !corner(v) {
+                            color = if index >= lit {
+                                0xff384b61
+                            } else {
+                                match percent {
+                                    90.. => 0xffff827f,
+                                    75.. => 0xffffbe62,
+                                    _ => {
+                                        [0xffecfaff, 0xff9fe8ff, 0xff55c6ff, 0xff42a6ff][v / pitch]
+                                    }
+                                }
+                            };
+                        }
+                    }
+                }
+                dib[10 + y * n + x] = color;
+            }
+        }
+        return dib;
+    }
     let bg = match percent {
         90.. => 0xffb82932,
         75.. => 0xff965109,
@@ -70,6 +117,12 @@ pub fn meter(percent: u8, size: i32) -> Option<OwnedIcon> {
             }
         }
     }
+    dib
+}
+
+pub fn meter(percent: u8, size: i32, dots: bool) -> Option<OwnedIcon> {
+    let n = size.clamp(16, 64);
+    let dib = meter_pixels(percent, size, dots);
     let icon = unsafe {
         CreateIconFromResourceEx(
             dib.as_ptr().cast(),
@@ -87,7 +140,7 @@ pub fn meter(percent: u8, size: i32) -> Option<OwnedIcon> {
 type Key = (u32, u64);
 type Picture = Arc<RenderImage>;
 
-fn local_path((pid, started): Key) -> Option<Vec<u16>> {
+pub(super) fn local_path((pid, started): Key) -> Option<Vec<u16>> {
     if pid == 0 || started == 0 {
         return None;
     }
@@ -252,13 +305,26 @@ impl Icons {
 mod tests {
     use super::{local_path, meter, percentage, picture};
     #[test]
+    fn dot_grid_preserves_coverage_and_thresholds() {
+        for n in [16usize, 20, 24, 32, 40, 48, 64] {
+            let pixels = |v| super::meter_pixels(v, n as i32, true)[10..10 + n * n].to_vec();
+            let empty = pixels(0);
+            let changed = |v| pixels(v).iter().zip(&empty).filter(|(x, y)| x != y).count();
+            assert_eq!(changed(50) * 2, changed(100));
+            assert!(pixels(75).contains(&0xffffbe62));
+            assert!(pixels(90).contains(&0xffff827f));
+            assert_eq!(empty[0], 0);
+        }
+    }
+    #[test]
     fn native_meter_handles_all_digit_widths() {
         assert_eq!(percentage(0, 0), None);
         assert_eq!(percentage(100, 120), Some(0));
         assert_eq!(percentage(u64::MAX, 0), Some(100));
         for v in [0, 7, 55, 89, 90, 100] {
             for n in [16, 20, 24, 32, 48] {
-                assert!(meter(v, n).is_some());
+                assert!(meter(v, n, false).is_some());
+                assert!(meter(v, n, true).is_some());
             }
         }
     }
@@ -282,5 +348,27 @@ mod tests {
             .chain([0])
             .collect();
         assert!(picture(&path).is_some());
+    }
+}
+
+pub fn file_action(key: Key, props: bool) -> Result<(), String> {
+    let path = local_path(key).ok_or("进程已退出或无法访问本地程序文件")?;
+    if props {
+        use windows_sys::Win32::UI::Shell::{SHOP_FILEPATH, SHObjectProperties};
+        if unsafe {
+            SHObjectProperties(
+                std::ptr::null_mut(),
+                SHOP_FILEPATH as u32,
+                path.as_ptr(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err("无法打开文件属性".into());
+        }
+        Ok(())
+    } else {
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&path[..path.len() - 1]));
+        crate::prefs::open_folder(path.parent().ok_or("找不到文件夹")?)
     }
 }

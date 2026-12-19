@@ -23,6 +23,8 @@ pub struct Timed<T> {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<[u8; 16]>,
     pub system: Arc<Sample>,
     pub history: Vec<(u64, u64)>,
     #[serde(default)]
@@ -71,7 +73,7 @@ const MAX_PAGES: usize = 256 << 20;
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "文件不是有效的 RAM Atlas v1 快照，或数据超出限制",
+        "文件不是有效的 YukiLume v1 快照，或数据超出限制",
     )
 }
 pub fn atomic_write(

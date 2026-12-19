@@ -1,11 +1,11 @@
 use super::*;
 use crate::accent;
 use crate::prefs::RibbonMode;
+use Cmd::*;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     popover::Popover,
 };
-use Cmd::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -140,7 +140,12 @@ impl Atlas {
             .when(active, |d| d.bg(p.selected).text_color(p.accent))
             .when(!glyph.is_empty(), |d| d.child(icon(glyph, 15.)))
             .when(!label.is_empty(), |d| {
-                d.child(div().text_size(model::font_px(13.5)).whitespace_nowrap().child(label))
+                d.child(
+                    div()
+                        .text_size(model::font_px(13.5))
+                        .whitespace_nowrap()
+                        .child(label),
+                )
             })
             .when(!hint.is_empty(), |d| {
                 d.tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
@@ -182,7 +187,7 @@ impl Atlas {
                         218.
                     }))
                     .child(img(self.logo.clone()).size(px(24.)))
-                    .child(bold("RAM Atlas", 14., p.ink).font_family("Segoe UI")),
+                    .child(bold("YukiLume", 14., p.ink).font_family("Segoe UI")),
             )
             .child(spacer());
         if !mini && self.view != View::Overview && !self.settings_open {
@@ -313,17 +318,44 @@ impl Atlas {
             .child(self.nav_row("collapse", Collapse, "\u{e700}", "导航", 60., cx));
         // The eight views share a single spring, including the space taken by
         // the two separators. Keep settings in its own bottom-aligned slot.
-        let index = View::ALL.iter().position(|v| *v == self.view).unwrap_or_default();
+        let views = self.prefs.studio.views();
+        let index = views
+            .iter()
+            .position(|v| *v == self.view)
+            .unwrap_or_default();
         let top = index * 42 + usize::from(index >= 3) * 16 + usize::from(index >= 6) * 16;
-        let indicator = div().absolute().left_0().w_full().h(px(39.)).rounded(px(5.))
+        let indicator = div()
+            .absolute()
+            .left_0()
+            .w_full()
+            .h(px(39.))
+            .rounded(px(5.))
             .bg(p.selected)
-            .when(self.settings_open, |v| v.opacity(0.))
-            .with_spring("main-nav-selection", motion::index_spring(top as f32 / 42.),
-                |v, y| v.top(px((y * 42.).clamp(0., 326.))))
-            .child(div().absolute().left_0().top(px(11.)).w(px(3.)).h(px(17.))
-                .rounded(px(2.)).bg(p.accent));
-        let mut items = column().relative().w_full().flex_none().gap(px(3.)).child(indicator);
-        for (id, v, glyph) in [
+            .when(self.settings_open || !views.contains(&self.view), |v| {
+                v.opacity(0.)
+            })
+            .with_spring(
+                "main-nav-selection",
+                motion::index_spring(top as f32 / 42.),
+                |v, y| v.top(px((y * 42.).clamp(0., 326.))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(11.))
+                    .w(px(3.))
+                    .h(px(17.))
+                    .rounded(px(2.))
+                    .bg(p.accent),
+            );
+        let mut items = column()
+            .relative()
+            .w_full()
+            .flex_none()
+            .gap(px(3.))
+            .child(indicator);
+        let icons = [
             ("process", Processes, "\u{e9d9}"),
             ("overview", Overview, "\u{e9f9}"),
             ("priority", Priority, "\u{e9d2}"),
@@ -332,8 +364,12 @@ impl Atlas {
             ("ranges", Ranges, "\u{e8b1}"),
             ("files", Files, "\u{e8b7}"),
             ("details", Details, "\u{e8a5}"),
-        ] {
-            if v == Usage || v == Files {
+        ];
+        for (i, v) in views.into_iter().enumerate() {
+            let Some(&(id, _, glyph)) = icons.iter().find(|(_, view, _)| *view == v) else {
+                continue;
+            };
+            if i == 3 || i == 6 {
                 items = items.child(bar());
             }
             items = items.child(self.nav_row(id, Nav(v), glyph, v.title(), width, cx));
@@ -365,7 +401,43 @@ impl Atlas {
             .gap(px(3.))
             .child(bold(self.view.title(), 20., p.ink))
             .child(spacer());
+        if !offline && self.studio.history {
+            return row()
+                .h(px(57.))
+                .flex_none()
+                .child(bold("历史回放", 20., p.ink))
+                .child(spacer())
+                .child(text("本次运行  ·  最长保留 24 小时", 13., p.muted));
+        }
+        if !offline && matches!(self.view, View::Processes | View::Overview) {
+            bar = bar.child(self.btn(
+                "open-history",
+                Studio(studio::Edit::History),
+                "\u{e81c}",
+                if wide && self.view == View::Overview {
+                    "历史回放"
+                } else {
+                    ""
+                },
+                "历史回放 · 增长分析",
+                cx,
+            ));
+        }
         if self.view == View::Processes {
+            if !self.prefs.studio.watches.is_empty() || self.studio.only {
+                bar = bar.child(self.btn(
+                    "only-watch",
+                    Studio(studio::Edit::WatchOnly),
+                    if self.studio.only {
+                        "\u{e735}"
+                    } else {
+                        "\u{e734}"
+                    },
+                    "",
+                    "仅显示关注进程",
+                    cx,
+                ));
+            }
             bar = bar.child(self.btn(
                 "group-processes",
                 GroupProcesses,
@@ -375,13 +447,24 @@ impl Atlas {
                 cx,
             ));
             bar = bar.child(self.btn(
-                "compare", Compare, "\u{e8c8}", if wide { "对比快照" } else { "" },
-                "选择两份快照对比进程  Ctrl+D", cx,
+                "compare",
+                Compare,
+                "\u{e8c8}",
+                if wide { "对比快照" } else { "" },
+                "选择两份快照对比进程  Ctrl+D",
+                cx,
             ));
         }
         if offline {
             if self.view == View::Processes && self.base.is_some() {
-                bar = bar.child(self.btn("clear-base", Base, "\u{e711}", "", "结束对比，保留较晚的快照", cx));
+                bar = bar.child(self.btn(
+                    "clear-base",
+                    Base,
+                    "\u{e711}",
+                    "",
+                    "结束对比，保留较晚的快照",
+                    cx,
+                ));
             }
             bar = bar.child(self.btn("back", Live, "\u{e72b}", "返回实时", "", cx));
         } else {
@@ -471,10 +554,14 @@ impl Atlas {
                     .on_click(cx.listener(move |a, _, w, cx| a.command(Filter(tab), w, cx))),
             );
         }
-        if width >= px(1050.) && let Some(old) = &self.base {
+        if width >= px(1050.)
+            && let Some(old) = &self.base
+        {
             let used = |s: &core::Sample| s.total.saturating_sub(s.available) as i128;
             let change = Cell::Change(used(&self.snap.system) - used(old)).display();
-            bar = bar.child(spacer()).child(text(format!("系统已用变化  {change}"), 13., p.muted));
+            bar = bar
+                .child(spacer())
+                .child(text(format!("系统已用变化  {change}"), 13., p.muted));
         }
         bar
     }
@@ -749,9 +836,50 @@ impl Atlas {
         }
         bar
     }
-    fn small_view(&self, progress: f32, cx: &mut Context<Self>) -> Div {
+    fn small_view(&self, short: bool, progress: f32, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let s = &self.snap.system;
+        if (self.prefs.studio.slim || short) && self.live.is_none() {
+            let used = s.total.saturating_sub(s.available);
+            return column()
+                .w_full()
+                .p(px(16.))
+                .gap(px(12.))
+                .child(
+                    row()
+                        .child(bold(
+                            format!("{:.0}%", 100. * model::fraction(used, s.total)),
+                            26.,
+                            p.accent,
+                        ))
+                        .child(spacer())
+                        .child(text(
+                            format!("{} / {}", bytes(used), bytes(s.total)),
+                            15.,
+                            p.ink,
+                        )),
+                )
+                .child(
+                    column()
+                        .h(px(112.))
+                        .w_full()
+                        .child(graphs::mini(&self.snap, self.dark, progress)),
+                )
+                .child(
+                    row()
+                        .child(text(
+                            format!(
+                                "可用 {}    ·    {} 个进程",
+                                bytes(s.available),
+                                s.process_count
+                            ),
+                            13.,
+                            p.muted,
+                        ))
+                        .child(spacer())
+                        .child(self.btn("slim-expand", Mini, "", "展开", "", cx)),
+                );
+        }
         let mut card = column()
             .p(px(18.))
             .rounded(px(9.))
@@ -872,8 +1000,24 @@ impl Atlas {
     }
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
+        if self.studio.popup.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if key == "escape" && self.studio.history && !self.settings_open && self.panel.is_none() {
+            self.studio.history = false;
+            self.studio.time.clear();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.picker.active() {
-            if key == "escape" { self.cancel_pick(w, cx); }
+            if key == "escape" {
+                self.cancel_pick(w, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -935,10 +1079,45 @@ impl Atlas {
 }
 impl Render for Atlas {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.table_dirty && !self.hidden && tray::shown(w) { self.rebuild(); }
+        if self.table_dirty && !self.hidden && tray::shown(w) {
+            self.rebuild();
+        }
         let p = colors(self.dark);
         let s = w.viewport_size();
         let mini = compact(s);
+        let visible = self.headless || (!self.hidden && tray::shown(w));
+        motion::set_speed(if visible && !cx.reduce_motion() {
+            self.prefs.studio.speed
+        } else {
+            3
+        });
+        let alpha = if mini && !self.settings_open && self.panel.is_none() {
+            self.prefs.studio.alpha
+        } else {
+            100
+        };
+        if !self.headless && self.studio.alpha != alpha {
+            if (self.studio.alpha != 0 || alpha != 100) && !tray::mini_alpha(w, alpha) {
+                self.note("当前窗口不支持透明度");
+            }
+            self.studio.alpha = alpha;
+        }
+        self.studio.progress = self
+            .studio
+            .flash
+            .map_or(1., |t| motion::phase(t, 340., w, cx));
+        if self.studio.progress >= 1. {
+            self.studio.flash = None;
+            self.studio.moves.clear();
+        }
+        let closing = self
+            .studio
+            .close
+            .map_or(0., |t| motion::phase(t, 170., w, cx));
+        if closing >= 1. {
+            self.details = false;
+            self.studio.close = None;
+        }
         let target = if self.collapsed || s.width < px(1040.) {
             60.
         } else {
@@ -981,6 +1160,27 @@ impl Render for Atlas {
             .overflow_hidden()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::keys))
+            .when(self.studio.drag.is_some(), |d| {
+                d.on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        a.resize_control(e.position.x.into(), cx);
+                    } else {
+                        a.studio.drag = None;
+                        a.save_prefs(cx);
+                        cx.notify();
+                    }
+                }))
+                .capture_any_mouse_up(cx.listener(
+                    |a, e: &MouseUpEvent, _, cx| {
+                        if e.button == MouseButton::Left {
+                            a.studio.drag = None;
+                            a.save_prefs(cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    },
+                ))
+            })
             .when(self.settings_open && self.panel.is_none(), |root| {
                 root.on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
                     if a.picker.active() {
@@ -997,9 +1197,12 @@ impl Render for Atlas {
                         cx.stop_propagation();
                     }
                 }))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|a, e: &MouseUpEvent, w, cx| {
-                    a.finish_pick(e.position, w, cx);
-                }))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|a, e: &MouseUpEvent, w, cx| {
+                        a.finish_pick(e.position, w, cx);
+                    }),
+                )
             })
             .on_drop(cx.listener(|a, paths: &ExternalPaths, _, cx| {
                 if a.panel.is_none()
@@ -1043,7 +1246,7 @@ impl Render for Atlas {
                 );
             }
         } else if mini {
-            root = root.child(self.small_view(progress, cx));
+            root = root.child(self.small_view(s.height < px(424.), progress, cx));
         } else {
             let frame = column()
                 .flex_1()
@@ -1060,7 +1263,16 @@ impl Render for Atlas {
                 .border_color(p.border)
                 .child(self.toolbar(s.width >= px(1100.), cx));
             let mut content = column().flex_1().min_h_0().w_full();
-            if self.view == View::Overview {
+            if self.studio.history && self.live.is_none() {
+                content = content.child(
+                    div()
+                        .id("timeline-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(self.timeline(cx)),
+                );
+            } else if self.view == View::Overview {
                 content = content.child(
                     div()
                         .overflow_scrollbar()
@@ -1138,10 +1350,9 @@ impl Render for Atlas {
                         table = table.child(panel.with_animation(
                             "detail-slide",
                             motion::enter_animation(),
-                            |d, t| {
-                                d.relative()
-                                    .left(px(18. * (1. - t)))
-                                    .opacity(0.65 + 0.35 * t)
+                            move |d, t| {
+                                let t = t * (1. - closing);
+                                d.relative().left(px(26. * (1. - t))).opacity(t)
                             },
                         ));
                     }
@@ -1165,17 +1376,27 @@ impl Render for Atlas {
                                     .h((s.height - px(53.)).max(px(509.))),
                             ),
                     )
-                    .child(frame.child(motion::page(
-                        (
-                            "main-content-enter",
-                            self.view as usize * 2 + usize::from(self.live.is_some()),
-                        ),
-                        content,
-                    )).child(self.footer(cx))),
+                    .child(
+                        frame
+                            .child(motion::page(
+                                (
+                                    "main-content-enter",
+                                    self.view as usize * 2 + usize::from(self.live.is_some()),
+                                ),
+                                content,
+                            ))
+                            .child(self.footer(cx)),
+                    ),
             );
         }
         if let Some(panel) = self.panel {
             root = root.child(self.dialog(panel, s, cx));
+        }
+        if let Some((pos, key, name)) = &self.studio.popup
+            && !self.settings_open
+            && self.panel.is_none()
+        {
+            root = root.child(self.context(*pos, *key, name, s, cx));
         }
         if let Some(reveal) = &self.reveal {
             let t = motion::phase(reveal.start, 360., w, cx);

@@ -162,6 +162,32 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// Windows boot session GUID, shared across processes and unique per boot.
+/// Unsupported versions leave the source unverified, just like older captures.
+pub fn boot_id() -> Option<[u8; 16]> {
+    static BOOT: std::sync::OnceLock<Option<[u8; 16]>> = std::sync::OnceLock::new();
+    *BOOT.get_or_init(|| {
+        let mut buf = [0u64; 4];
+        let mut len = 0;
+        // SystemBootEnvironmentInformation, BootIdentifier is the first GUID.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                90,
+                buf.as_mut_ptr().cast(),
+                size_of_val(&buf) as u32,
+                &mut len,
+            )
+        };
+        if status < 0 || len < 16 || (buf[0] == 0 && buf[1] == 0) {
+            return None;
+        }
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&buf[0].to_le_bytes());
+        id[8..].copy_from_slice(&buf[1].to_le_bytes());
+        Some(id)
+    })
+}
+
 const SYSTEM_PROCESS_INFORMATION: u32 = 5;
 const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
 const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xc000_0004;

@@ -334,7 +334,7 @@ impl Atlas {
                         .child(self.report.clone()),
                 ),
             ),
-            Panel::Close => ("关闭 RAM Atlas", self.close_body(cx)),
+            Panel::Close => ("关闭 YukiLume", self.close_body(cx)),
         };
         let mut footer = row()
             .w_full()

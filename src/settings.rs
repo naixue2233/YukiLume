@@ -2,13 +2,13 @@
 //!
 //! The structure follows Argus's settings page: a category rail with search,
 //! grouped cards with titles/descriptions, and right-aligned controls. Only
-//! settings that RAM Atlas can genuinely honor are offered; the page stays
+//! settings that YukiLume can genuinely honor are offered; the page stays
 //! responsive down to the mini window by switching to category chips and
 //! stacked card layouts.
 use super::*;
 use crate::accent;
-use crate::motion;
 use crate::model::UnitStyle;
+use crate::motion;
 use crate::prefs::{
     self, AccentMode, Change, CloseBehavior, FontScale, Hotkey, Link, Prefs, RibbonMode, ThemePref,
     UNIT_CHOICES,
@@ -180,8 +180,7 @@ impl Atlas {
     pub(super) fn open_font_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.settings_confirm = None;
         self.font_query.clear();
-        self.font_search
-            .update(cx, |s, cx| s.set_value("", w, cx));
+        self.font_search.update(cx, |s, cx| s.set_value("", w, cx));
         self.panel = Some(Panel::Font);
         cx.notify();
     }
@@ -210,6 +209,7 @@ impl Atlas {
         w.set_rem_size(px(16. * model::font_scale()));
         self.update_theme(cx);
         model::set_unit_style(self.prefs.units);
+        self.monitor.reset_alerts();
         self.interval = self.prefs.interval;
         self.notifications = self.prefs.notify;
         self.collapsed = self.prefs.sidebar_collapsed;
@@ -345,6 +345,9 @@ impl Atlas {
                     return;
                 }
                 let result = login::set(&self.login, mode);
+                if result.is_ok() && mode != login::Mode::Off && self.login_instance.is_none() {
+                    self.login_instance = login::Instance::start(false).ok().flatten();
+                }
                 self.refresh_login(cx);
                 match result {
                     Ok(()) => self.note(match mode {
@@ -389,9 +392,19 @@ impl Atlas {
         cx.notify();
     }
 
-    pub(super) fn apply_import(&mut self, mut imported: Prefs, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_import(
+        &mut self,
+        mut imported: Prefs,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         imported.sanitize();
-        if !self.headless && let Err(e) = prefs::save(&imported) {
+        // Automatic capture is a local opt-in. A theme or preference import cannot enable it.
+        imported.studio.capture = self.prefs.studio.capture;
+
+        if !self.headless
+            && let Err(e) = prefs::save(&imported)
+        {
             self.settings_error = Some(e.clone());
             self.note(format!("导入未生效：{e}"));
             cx.notify();
@@ -399,6 +412,8 @@ impl Atlas {
         }
         self.settings_error = None;
         self.prefs = imported;
+        self.monitor.reset_alerts();
+        self.studio.time = Default::default();
         self.picker.expanded = false;
         self.settings_confirm = None;
         self.accent_error = None;
@@ -410,7 +425,9 @@ impl Atlas {
 
     pub(super) fn reset_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.settings_confirm = None;
-        if !self.headless && let Err(e) = prefs::reset_file(&prefs::config_path()) {
+        if !self.headless
+            && let Err(e) = prefs::reset_file(&prefs::config_path())
+        {
             self.settings_error = Some(e.clone());
             self.note(format!("未能重置设置：{e}"));
             cx.notify();
@@ -419,7 +436,9 @@ impl Atlas {
         self.settings_error = None;
         self.prefs = Prefs::default();
         self.picker.expanded = false;
-        if !self.headless && let Err(e) = login::reset() {
+        if !self.headless
+            && let Err(e) = login::reset()
+        {
             self.note(format!("偏好已重置。{e}"));
         } else {
             self.note("已恢复默认设置");
@@ -476,7 +495,10 @@ impl Atlas {
     pub(super) fn diagnostics(&self) -> String {
         let s = &self.snap.system;
         let theme = match self.prefs.theme {
-            ThemePref::System => format!("跟随系统（当前{}）", if self.dark { "深色" } else { "浅色" }),
+            ThemePref::System => format!(
+                "跟随系统（当前{}）",
+                if self.dark { "深色" } else { "浅色" }
+            ),
             ThemePref::Light => "浅色".into(),
             ThemePref::Dark => "深色".into(),
         };
@@ -511,9 +533,13 @@ impl Atlas {
         };
         let hotkey = self.hotkey_summary().0;
         format!(
-            "RAM Atlas {}\n权限：{}\n配置：{}\n主题：{}\n主题颜色：{}\n界面字体：{}\n界面字号：{}\n显示缩放：{}%\n采样：前台 {} 秒 / 后台 {} 秒\n字节单位：{}\n启动页面：{}\n关闭窗口：{}\n托盘：{}\n全局快捷键：{}\n定时清理：{}\n样本：{}，进程 {} 个，已用 {} / {}，可用 {}\n",
+            "YukiLume {}\n权限：{}\n配置：{}\n主题：{}\n主题颜色：{}\n界面字体：{}\n界面字号：{}\n显示缩放：{}%\n采样：前台 {} 秒 / 后台 {} 秒\n字节单位：{}\n启动页面：{}\n关闭窗口：{}\n托盘：{}\n全局快捷键：{}\n定时清理：{}\n样本：{}，进程 {} 个，已用 {} / {}，可用 {}\n",
             env!("CARGO_PKG_VERSION"),
-            if self.admin { "管理员" } else { "标准权限" },
+            if self.admin {
+                "管理员"
+            } else {
+                "标准权限"
+            },
             prefs::config_path().display(),
             theme,
             theme_color,
@@ -536,11 +562,11 @@ impl Atlas {
         )
     }
 
-    fn setting_matches(&self, haystack: &str) -> bool {
+    pub(super) fn setting_matches(&self, haystack: &str) -> bool {
         prefs::matches(&self.settings_query, haystack)
     }
 
-    fn setting_desc(&self, p: Palette, content: impl IntoElement) -> Div {
+    pub(super) fn setting_desc(&self, p: Palette, content: impl IntoElement) -> Div {
         div()
             .text_size(model::font_px(12.5))
             .line_height(model::font_px(19.))
@@ -551,7 +577,7 @@ impl Atlas {
     fn card_shell(&self, p: Palette, inner: Div) -> Div {
         div()
             .w_full()
-            .rounded(px(9.))
+            .rounded(px(self.prefs.studio.radius as f32))
             .border_1()
             .border_color(p.border)
             .bg(p.card)
@@ -592,7 +618,7 @@ impl Atlas {
         self.card_shell(p, inner)
     }
 
-    fn setting_card_body(
+    pub(super) fn setting_card_body(
         &self,
         p: Palette,
         title: &'static str,
@@ -650,7 +676,12 @@ impl Atlas {
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
-            .child(div().text_size(model::font_px(13.)).whitespace_nowrap().child(label))
+            .child(
+                div()
+                    .text_size(model::font_px(13.))
+                    .whitespace_nowrap()
+                    .child(label),
+            )
     }
 
     pub(super) fn setting_choices(
@@ -708,14 +739,12 @@ impl Atlas {
             .gap(px(2.))
             .child(indicator);
         for (index, (label, selected, cmd)) in options.iter().enumerate() {
-            bar = bar.child(self.setting_choice(
-                p, key, index, label, *selected, *cmd, cx,
-            ));
+            bar = bar.child(self.setting_choice(p, key, index, label, *selected, *cmd, cx));
         }
         bar
     }
 
-    fn setting_chip(
+    pub(super) fn setting_chip(
         &self,
         p: Palette,
         key: &'static str,
@@ -735,14 +764,21 @@ impl Atlas {
             .cursor_pointer()
             .when(selected, |d| d.bg(p.selected).text_color(p.accent))
             .when(!selected, |d| {
-                d.bg(p.card).text_color(p.muted).hover(move |s| s.bg(p.hover))
+                d.bg(p.card)
+                    .text_color(p.muted)
+                    .hover(move |s| s.bg(p.hover))
             })
             .on_mouse_down(MouseButton::Left, |_, w, cx| {
                 w.prevent_default();
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
-            .child(div().text_size(model::font_px(12.5)).whitespace_nowrap().child(label))
+            .child(
+                div()
+                    .text_size(model::font_px(12.5))
+                    .whitespace_nowrap()
+                    .child(label),
+            )
     }
 
     fn setting_toggle(
@@ -832,21 +868,28 @@ impl Atlas {
                     .child(message),
             )
             .child(
-                row().gap(px(8.)).flex_wrap()
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
                     .child(
-                        self.btn("settings-confirm-yes", confirm_cmd, "", confirm_label, "", cx)
-                            .bg(p.accent)
-                            .text_color(p.on_accent),
-                    )
-                    .child(
-                        self.secondary_button(
-                            p,
-                            "settings-confirm-no",
-                            Cmd::SettingsCancel,
-                            "取消",
+                        self.btn(
+                            "settings-confirm-yes",
+                            confirm_cmd,
+                            "",
+                            confirm_label,
+                            "",
                             cx,
-                        ),
-                    ),
+                        )
+                        .bg(p.accent)
+                        .text_color(p.on_accent),
+                    )
+                    .child(self.secondary_button(
+                        p,
+                        "settings-confirm-no",
+                        Cmd::SettingsCancel,
+                        "取消",
+                        cx,
+                    )),
             )
     }
 
@@ -915,12 +958,7 @@ impl Atlas {
         list
     }
 
-    fn appearance_cards(
-        &self,
-        p: Palette,
-        stacked: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    fn appearance_cards(&self, p: Palette, stacked: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let mut cards = Vec::new();
         if self.setting_matches("外观 主题 浅色 深色 跟随系统 theme appearance") {
             let options = ThemePref::ALL.map(|(value, label)| {
@@ -937,7 +975,10 @@ impl Atlas {
                 p,
                 stacked,
                 "主题",
-                self.setting_desc(p, "跟随 Windows 的应用模式，或固定为浅色 / 深色。标题栏按钮可快速切换。"),
+                self.setting_desc(
+                    p,
+                    "跟随 Windows 的应用模式，或固定为浅色 / 深色。标题栏按钮可快速切换。",
+                ),
                 Some(control),
             ));
         }
@@ -1113,7 +1154,8 @@ impl Atlas {
             cards.push(self.setting_card(p, stacked, "界面字体", desc, Some(control)));
         }
 
-        if self.setting_matches("界面字号 字号 字体大小 文字大小 缩放 font size scale") {
+        if self.setting_matches("界面字号 字号 字体大小 文字大小 缩放 font size scale")
+        {
             let options = FontScale::CHOICES.map(|(value, label)| {
                 (
                     label,
@@ -1167,7 +1209,10 @@ impl Atlas {
                 p,
                 stacked,
                 "进程表热力着色",
-                self.setting_desc(p, "按工作集、私有工作集等数值大小为进程表单元格着色，便于快速定位大户。"),
+                self.setting_desc(
+                    p,
+                    "按工作集、私有工作集等数值大小为进程表单元格着色，便于快速定位大户。",
+                ),
                 Some(control),
             ));
         }
@@ -1201,10 +1246,24 @@ impl Atlas {
             State::Off | State::Current(_) => {
                 let options = [
                     ("关闭", self.login == State::Off, switch(Mode::Off)),
-                    ("启动到托盘", self.login == State::Current(Mode::Tray), switch(Mode::Tray)),
-                    ("显示主窗口", self.login == State::Current(Mode::Window), switch(Mode::Window)),
+                    (
+                        "启动到托盘",
+                        self.login == State::Current(Mode::Tray),
+                        switch(Mode::Tray),
+                    ),
+                    (
+                        "显示主窗口",
+                        self.login == State::Current(Mode::Window),
+                        switch(Mode::Window),
+                    ),
                 ];
-                body = body.child(self.setting_choices(p, "settings-autostart", &options, px(300.), cx));
+                body = body.child(self.setting_choices(
+                    p,
+                    "settings-autostart",
+                    &options,
+                    px(300.),
+                    cx,
+                ));
                 self.setting_desc(p, match self.login {
                     State::Off => "仅对当前账户生效。选择启动方式后，将在下次登录 Windows 时运行。",
                     State::Current(Mode::Tray) => "已登记托盘启动。单击托盘图标可打开窗口。若未启动，请检查 Windows 启动应用。",
@@ -1212,20 +1271,51 @@ impl Atlas {
                 })
             }
             State::Other { path, mode } => {
-                let caption = if *mode == Mode::Tray { "托盘" } else { "窗口" };
+                let caption = if *mode == Mode::Tray {
+                    "托盘"
+                } else {
+                    "窗口"
+                };
                 let full_path = path.clone();
                 body = body
-                    .child(self.secondary_button(p, "login-repair", switch(*mode), "改用当前路径", cx))
-                    .child(self.secondary_button(p, "login-remove", switch(Mode::Off), "移除启动项", cx));
-                self.setting_desc(p, format!("启动项指向其他程序路径。改用当前路径将保留{caption}启动方式。"))
-                    .child(div().id("login-other-path").truncate().child(path.clone())
-                        .tooltip(move |w, cx| Tooltip::new(full_path.clone()).build(w, cx)))
+                    .child(self.secondary_button(
+                        p,
+                        "login-repair",
+                        switch(*mode),
+                        "改用当前路径",
+                        cx,
+                    ))
+                    .child(self.secondary_button(
+                        p,
+                        "login-remove",
+                        switch(Mode::Off),
+                        "移除启动项",
+                        cx,
+                    ));
+                self.setting_desc(
+                    p,
+                    format!("启动项指向其他程序路径。改用当前路径将保留{caption}启动方式。"),
+                )
+                .child(
+                    div()
+                        .id("login-other-path")
+                        .truncate()
+                        .child(path.clone())
+                        .tooltip(move |w, cx| Tooltip::new(full_path.clone()).build(w, cx)),
+                )
             }
-            State::Unknown => self.setting_desc(p, "同名启动项的命令无法识别。已保留原值，请在 Windows 中检查。"),
+            State::Unknown => self.setting_desc(
+                p,
+                "同名启动项的命令无法识别。已保留原值，请在 Windows 中检查。",
+            ),
             State::Unavailable(error) => self.setting_desc(p, error.clone()),
         };
         body = body.child(self.secondary_button(
-            p, "login-windows", Cmd::OpenLink(Link::StartupApps), "Windows 启动应用", cx,
+            p,
+            "login-windows",
+            Cmd::OpenLink(Link::StartupApps),
+            "Windows 启动应用",
+            cx,
         ));
         self.setting_card_body(p, "登录 Windows 时启动", desc, body)
     }
@@ -1236,9 +1326,8 @@ impl Atlas {
             cards.push(self.login_card(p, cx));
         }
 
-        if self.setting_matches(
-            "启动页面 默认页面 启动页 进程 概览 物理页 文件 start page",
-        ) {
+        if self.setting_matches("启动页面 默认页面 启动页 进程 概览 物理页 文件 start page")
+        {
             let mut chips = row().flex_wrap().gap(px(6.)).w_full();
             for (index, view) in View::ALL.into_iter().enumerate() {
                 chips = chips.child(self.setting_chip(
@@ -1254,12 +1343,17 @@ impl Atlas {
             cards.push(self.setting_card_body(
                 p,
                 "启动页面",
-                self.setting_desc(p, "打开窗口时默认显示的页面。从托盘启动时，物理页和文件扫描会等到首次打开窗口。"),
+                self.setting_desc(
+                    p,
+                    "打开窗口时默认显示的页面。从托盘启动时，物理页和文件扫描会等到首次打开窗口。",
+                ),
                 chips,
             ));
         }
 
-        if self.setting_matches("关闭窗口 关闭按钮 退出 托盘 询问 记住 close tray exit ask remember") {
+        if self
+            .setting_matches("关闭窗口 关闭按钮 退出 托盘 询问 记住 close tray exit ask remember")
+        {
             let options = CloseBehavior::ALL.map(|(value, label)| {
                 (
                     label,
@@ -1284,7 +1378,8 @@ impl Atlas {
             ));
         }
 
-        if self.setting_matches("动态托盘图标 内存使用率 百分比 tray percentage") {
+        if self.setting_matches("动态托盘图标 内存使用率 点阵 百分比 tray percentage dots")
+        {
             let control = self
                 .setting_toggle(
                     p,
@@ -1298,11 +1393,31 @@ impl Atlas {
                 p,
                 stacked,
                 "托盘显示内存使用率",
-                self.setting_desc(
-                    p,
-                    "实时显示已用物理内存百分比。暂停或查看快照时恢复应用图标。",
-                ),
+                self.setting_desc(p, "悬停查看精确用量。暂停或查看快照时恢复应用图标。"),
                 Some(control),
+            ));
+        }
+        if self.prefs.tray_percent
+            && self.setting_matches("动态托盘图标 内存使用率 点阵 百分比 tray percentage dots")
+        {
+            let mut styles = shell::row().gap(px(6.));
+            for (i, name) in ["数字", "冰蓝点阵"].into_iter().enumerate() {
+                styles = styles.child(self.setting_chip(
+                    p,
+                    "meter-style",
+                    i,
+                    name,
+                    self.prefs.studio.dots == (i == 1),
+                    Cmd::Studio(studio::Edit::Dots(i == 1)),
+                    cx,
+                ));
+            }
+            cards.push(self.setting_card(
+                p,
+                stacked,
+                "托盘图标样式",
+                self.setting_desc(p, "点阵由下向上点亮，达到 75% 变橙，90% 变红。"),
+                Some(styles.into_any_element()),
             ));
         }
         if self.setting_matches("托盘通知 通知 提示 隐藏 tray notify notification") {
@@ -1324,7 +1439,8 @@ impl Atlas {
             ));
         }
 
-        if self.setting_matches("后台采样间隔 后台刷新 隐藏 最小化 interval background") {
+        if self.setting_matches("后台采样间隔 后台刷新 隐藏 最小化 interval background")
+        {
             let options = prefs::INTERVALS.map(|seconds| {
                 (
                     interval_label(seconds),
@@ -1394,12 +1510,16 @@ impl Atlas {
                 p,
                 stacked,
                 "实时采样间隔",
-                self.setting_desc(p, "前台显示的采样频率，间隔越短越及时、开销也略高。物理页和文件映射仍按需扫描。"),
+                self.setting_desc(
+                    p,
+                    "前台显示的采样频率，间隔越短越及时、开销也略高。物理页和文件映射仍按需扫描。",
+                ),
                 Some(control),
             ));
         }
 
-        if self.setting_matches("字节单位 单位 容量 大小 内存 GiB MiB KiB KB MB GB IEC SI units") {
+        if self.setting_matches("字节单位 单位 容量 大小 内存 GiB MiB KiB KB MB GB IEC SI units")
+        {
             let options = UNIT_CHOICES.map(|(value, label)| {
                 (
                     label,
@@ -1565,7 +1685,8 @@ impl Atlas {
                     "当前为标准权限。进程与系统内存统计可用；完整物理页扫描及系统清理可能被 Windows 拒绝。",
                 )
             };
-            let control = text(status, 13., if self.admin { p.good } else { p.warn }).into_any_element();
+            let control =
+                text(status, 13., if self.admin { p.good } else { p.warn }).into_any_element();
             cards.push(self.setting_card(
                 p,
                 stacked,
@@ -1575,12 +1696,14 @@ impl Atlas {
             ));
         }
 
-        if !self.admin && self.setting_matches("以管理员身份重新启动 管理员 重启 提权 relaunch admin restart") {
+        if !self.admin
+            && self.setting_matches("以管理员身份重新启动 管理员 重启 提权 relaunch admin restart")
+        {
             let control = if self.settings_confirm == Some(Confirm::Relaunch) {
                 Some(
                     div().w(px(340.)).flex_none().child(self.confirm_row(
                         p,
-                        "确认后将弹出 Windows UAC 授权窗口，并以管理员身份重新启动 RAM Atlas。当前定时清理、基线设置与打开的只读快照会丢失。",
+                        "确认后将弹出 Windows UAC 授权窗口，并以管理员身份重新启动 YukiLume。当前定时清理、基线设置与打开的只读快照会丢失。",
                         "确认重启",
                         Cmd::RelaunchAdmin,
                         cx,
@@ -1608,7 +1731,8 @@ impl Atlas {
             ));
         }
 
-        if self.setting_matches("扫描 物理页 文件映射 512 批次 权限 scan physical files") {
+        if self.setting_matches("扫描 物理页 文件映射 512 批次 权限 scan physical files")
+        {
             cards.push(self.setting_card_body(
                 p,
                 "扫描行为",
@@ -1629,7 +1753,9 @@ impl Atlas {
 
     fn config_cards(&self, p: Palette, stacked: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let mut cards = Vec::new();
-        if self.setting_matches("配置文件 设置文件 导入 导出 打开文件夹 config import export folder") {
+        if self
+            .setting_matches("配置文件 设置文件 导入 导出 打开文件夹 config import export folder")
+        {
             let mut body = column().gap(px(8.)).w_full();
             body = body.child(
                 div()
@@ -1658,9 +1784,23 @@ impl Atlas {
                 ));
             } else {
                 body = body.child(
-                    row().gap(px(8.)).flex_wrap()
-                        .child(self.secondary_button(p, "config-open", Cmd::OpenConfigFolder, "打开文件夹", cx))
-                        .child(self.secondary_button(p, "config-export", Cmd::ExportSettings, "导出设置…", cx))
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(self.secondary_button(
+                            p,
+                            "config-open",
+                            Cmd::OpenConfigFolder,
+                            "打开文件夹",
+                            cx,
+                        ))
+                        .child(self.secondary_button(
+                            p,
+                            "config-export",
+                            Cmd::ExportSettings,
+                            "导出设置…",
+                            cx,
+                        ))
                         .child(self.secondary_button(
                             p,
                             "config-import",
@@ -1714,7 +1854,13 @@ impl Atlas {
 
         if self.setting_matches("诊断 诊断信息 复制 diagnostics support") {
             let control = self
-                .secondary_button(p, "copy-diagnostics", Cmd::CopyDiagnostics, "复制诊断信息", cx)
+                .secondary_button(
+                    p,
+                    "copy-diagnostics",
+                    Cmd::CopyDiagnostics,
+                    "复制诊断信息",
+                    cx,
+                )
                 .into_any_element();
             cards.push(self.setting_card(
                 p,
@@ -1726,16 +1872,39 @@ impl Atlas {
         }
 
         if self.setting_matches("关于 版本 项目 主页 反馈 about version github") {
-            let links = row().gap(px(8.)).flex_wrap()
-                .child(self.secondary_button(p, "link-repo", Cmd::OpenLink(Link::Repo), "GitHub 项目", cx))
-                .child(self.secondary_button(p, "link-issues", Cmd::OpenLink(Link::Issues), "问题反馈", cx))
-                .child(self.secondary_button(p, "link-readme", Cmd::OpenLink(Link::Readme), "使用说明", cx));
+            let links = row()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(self.secondary_button(
+                    p,
+                    "link-repo",
+                    Cmd::OpenLink(Link::Repo),
+                    "GitHub 项目",
+                    cx,
+                ))
+                .child(self.secondary_button(
+                    p,
+                    "link-issues",
+                    Cmd::OpenLink(Link::Issues),
+                    "问题反馈",
+                    cx,
+                ))
+                .child(self.secondary_button(
+                    p,
+                    "link-readme",
+                    Cmd::OpenLink(Link::Readme),
+                    "使用说明",
+                    cx,
+                ));
             cards.push(self.setting_card_body(
                 p,
-                "关于 RAM Atlas",
+                "关于 YukiLume",
                 self.setting_desc(
                     p,
-                    format!("版本 {} · Rust / GPUI Kit · Windows 内存分析工具。", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "版本 {} · Rust / GPUI Kit · Windows 内存分析工具。",
+                        env!("CARGO_PKG_VERSION")
+                    ),
                 ),
                 links,
             ));
@@ -1751,9 +1920,17 @@ impl Atlas {
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         match section {
-            Section::Appearance => self.appearance_cards(p, stacked, cx),
+            Section::Appearance => {
+                let mut cards = self.appearance_cards(p, stacked, cx);
+                cards.extend(self.studio_settings(p, true, cx));
+                cards
+            }
             Section::Background => self.background_cards(p, stacked, cx),
-            Section::Data => self.data_cards(p, stacked, cx),
+            Section::Data => {
+                let mut cards = self.data_cards(p, stacked, cx);
+                cards.extend(self.studio_settings(p, false, cx));
+                cards
+            }
             Section::Shortcuts => self.shortcut_cards(p, stacked, cx),
             Section::Permissions => self.permission_cards(p, stacked, cx),
             Section::Config => self.config_cards(p, stacked, cx),
@@ -1810,11 +1987,7 @@ impl Atlas {
                     .rounded(px(2.))
                     .bg(p.accent),
             );
-        let mut items = column()
-            .relative()
-            .w_full()
-            .gap(px(6.))
-            .child(indicator);
+        let mut items = column().relative().w_full().gap(px(6.)).child(indicator);
         for (index, section) in Section::ALL.into_iter().enumerate() {
             let active_item = active == Some(index);
             items = items.child(
@@ -1828,10 +2001,11 @@ impl Atlas {
                     .px(px(10.))
                     .cursor_pointer()
                     .when(!active_item, |d| d.hover(move |s| s.bg(p.hover)))
-                    .child(
-                        icon(section.icon(), 16.)
-                            .text_color(if active_item { p.accent } else { p.muted }),
-                    )
+                    .child(icon(section.icon(), 16.).text_color(if active_item {
+                        p.accent
+                    } else {
+                        p.muted
+                    }))
                     .child(text(
                         section.title(),
                         13.5,
@@ -1885,20 +2059,11 @@ impl Atlas {
         )
     }
 
-    pub(super) fn settings_page(
-        &self,
-        s: Size<Pixels>,
-        mini: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn settings_page(&self, s: Size<Pixels>, mini: bool, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let narrow_nav = self.collapsed || s.width < px(1040.);
         let nav_w = if narrow_nav { 60. } else { 186. };
-        let content_w = if mini {
-            s.width
-        } else {
-            s.width - px(nav_w)
-        };
+        let content_w = if mini { s.width } else { s.width - px(nav_w) };
         let rail = !mini && s.width >= px(1100.);
         let stacked = mini || content_w < px(760.);
         let surface = if self.dark {
@@ -1934,25 +2099,19 @@ impl Atlas {
             );
             if count == 0 {
                 content = content.child(
-                    row()
-                        .py(px(34.))
-                        .w_full()
-                        .justify_center()
-                        .child(
-                            column()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(text("没有找到匹配的设置", 15., p.muted))
-                                .child(
-                                    self.secondary_button(
-                                        p,
-                                        "settings-clear-search",
-                                        Cmd::ClearSettingsSearch,
-                                        "清除搜索",
-                                        cx,
-                                    ),
-                                ),
-                        ),
+                    row().py(px(34.)).w_full().justify_center().child(
+                        column()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(text("没有找到匹配的设置", 15., p.muted))
+                            .child(self.secondary_button(
+                                p,
+                                "settings-clear-search",
+                                Cmd::ClearSettingsSearch,
+                                "清除搜索",
+                                cx,
+                            )),
+                    ),
                 );
             }
         }
@@ -2004,17 +2163,12 @@ impl Atlas {
                 .child(text("更改会自动保存", 12., p.muted));
         } else {
             header = header.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(360.))
-                            .child(self.settings_search_field(p).w_full()),
-                    ),
+                div().flex_1().min_w_0().flex().justify_end().child(
+                    div()
+                        .w_full()
+                        .max_w(px(360.))
+                        .child(self.settings_search_field(p).w_full()),
+                ),
             );
         }
         header = header.child(self.btn(
@@ -2052,14 +2206,7 @@ impl Atlas {
         if rail {
             body = body.child(self.settings_rail(p, cx));
         }
-        body = body.child(
-            column()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .child(scroll),
-        );
+        body = body.child(column().flex_1().min_w_0().min_h_0().h_full().child(scroll));
 
         let mut page = column()
             .flex_1()

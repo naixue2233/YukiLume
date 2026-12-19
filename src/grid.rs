@@ -15,7 +15,6 @@ use gpui_kit::{
 use std::ops::Range;
 
 const HEAD: f32 = 37.;
-const ROW: f32 = 35.;
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -120,19 +119,21 @@ fn width_at_100(view: View, name: &str, preferred: f32) -> f32 {
         "线程" | "会话" => 63.,
         "句柄" => 70.,
         "缺页次数" => 102.,
-        "工作集变化" | "私有提交变化" | "私有工作集变化" | "基线工作集" => preferred,
+        "工作集变化" | "私有提交变化" | "私有工作集变化" | "基线工作集" => {
+            preferred
+        }
         _ => 106.,
     }
 }
 
-fn column(view: View, index: usize, name: &str, preferred: f32) -> Div {
+fn column(index: usize, actual: f32) -> Div {
     div()
         .flex()
         .items_center()
         .h_full()
         .flex_shrink_0()
-        .flex_grow(if index == 0 { 2. } else { 1. })
-        .w(px(width(view, name, preferred)))
+        .flex_grow(if index == 0 { 0. } else { 1. })
+        .w(px(actual))
         .overflow_hidden()
         .px(px(if index == 0 { 13. } else { 10. }))
         .whitespace_nowrap()
@@ -143,6 +144,14 @@ fn left_aligned(index: usize, cell: Option<&Cell>) -> bool {
 }
 
 impl Atlas {
+    fn col_width(&self, name: &str, w: f32) -> f32 {
+        if self.view == View::Processes
+            && let Some(&value) = self.prefs.studio.widths.get(name)
+        {
+            return value as f32;
+        }
+        width(self.view, name, w)
+    }
     pub(super) fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = Colors::new(self.dark);
         let view = self.view;
@@ -157,13 +166,20 @@ impl Atlas {
             .text_size(font_px(13.))
             .text_color(colors.muted);
         let mut table_width = 0.;
+        let freeze = view == View::Processes && self.prefs.studio.freeze;
+        let mut sticky = None;
         for (i, &(name, w)) in self.data.headers.iter().enumerate() {
             let left = left_aligned(i, self.data.rows.first().and_then(|row| row.get(i)));
             let sorted = i == self.sort.0;
             let arrow = if self.sort.1 { "\u{e70d}" } else { "\u{e70e}" };
-            table_width += width(view, name, w);
+            if view == View::Processes && self.prefs.studio.columns.iter().any(|s| s == name) {
+                continue;
+            }
+            let actual = self.col_width(name, w);
+            table_width += actual;
             let label = div().min_w_0().truncate().child(name);
-            let title = column(view, i, name, w)
+            let title = column(i, actual)
+                .relative()
                 .id(("atlas-sort", i))
                 .cursor_pointer()
                 .gap(px(5.))
@@ -183,7 +199,46 @@ impl Atlas {
                     atlas.sort_column(i);
                     cx.notify();
                 }));
-            head = head.child(title);
+            let title = title.when(view == View::Processes, |d| {
+                d.child(
+                    div()
+                        .id(("resize-column", i))
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .w(px(6.))
+                        .cursor_col_resize()
+                        .hover(move |s| s.bg(colors.accent.opacity(0.4)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |a, e: &MouseDownEvent, _, cx| {
+                                a.studio.drag = Some(crate::studio::Drag::Column(
+                                    name,
+                                    e.position.x.into(),
+                                    actual,
+                                ));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                )
+            });
+            if i == 0 && freeze {
+                head = head.child(div().w(px(actual)).flex_none());
+                sticky = Some(
+                    title
+                        .absolute()
+                        .left(-self.horizontal.offset().x)
+                        .bg(colors.header),
+                );
+            } else {
+                head = head.child(title);
+            }
+        }
+        if let Some(v) = sticky {
+            head = head.relative().child(v);
         }
         let rows = uniform_list(
             ("atlas-rows", view as usize),
@@ -229,7 +284,7 @@ impl Atlas {
             .min_h_0()
             .min_w_0()
             .w_full()
-            .rounded(px(8.))
+            .rounded(px(self.prefs.studio.radius as f32))
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
@@ -300,12 +355,24 @@ impl Atlas {
         let key = group.map(|g| g.key.clone());
         let view = self.view;
         let selected = self.selection == Some(id);
+        let anim = if view == View::Processes && group.is_none() && !self.prefs.group_processes {
+            self.studio
+                .moves
+                .get(&self.data.processes[id].key)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            (0, 0)
+        };
+        let height = self.prefs.studio.height();
+        let remaining = 1. - self.studio.progress;
         let mut row = div()
             .id(("atlas-record", id))
             .relative()
             .flex()
             .w_full()
-            .h(px(ROW))
+            .h(px(height))
+            .top(px(anim.0.clamp(-3, 3) as f32 * height * remaining))
             .text_size(font_px(13.5))
             .text_color(colors.ink)
             .when(selected, |d| d.bg(colors.selection))
@@ -336,7 +403,16 @@ impl Atlas {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |atlas, _, _, cx| {
+                cx.listener(move |atlas, e: &MouseDownEvent, _, cx| {
+                    if view == View::Processes
+                        && let Some(proc) = atlas.data.processes.get(id)
+                    {
+                        atlas.studio.popup =
+                            Some((e.position, proc.key, atlas.data.rows[id][0].raw()));
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     if let Some(g) = id
                         .checked_sub(atlas.data.rows.len())
                         .and_then(|i| atlas.groups.headers.get(i))
@@ -356,6 +432,8 @@ impl Atlas {
                 }),
             );
         let record = group.map_or_else(|| &self.data.rows[id], |g| &g.cells);
+        let freeze = view == View::Processes && self.prefs.studio.freeze;
+        let mut sticky = None;
         for (i, (&(name, w), cell)) in self.data.headers.iter().zip(record).enumerate() {
             let left = left_aligned(i, Some(cell));
             let label = if name == "PID" {
@@ -363,7 +441,11 @@ impl Atlas {
             } else {
                 cell.display()
             };
-            let mut part = column(view, i, name, w)
+            if view == View::Processes && self.prefs.studio.columns.iter().any(|c| c == name) {
+                continue;
+            }
+            let actual = self.col_width(name, w);
+            let mut part = column(i, actual)
                 .when(!left, |d| d.justify_end())
                 .when(i == 0 && nested, |d| d.pl(px(34.)))
                 .when(i == 0 && group.is_some(), |d| {
@@ -389,12 +471,14 @@ impl Atlas {
             match cell {
                 Cell::Change(delta) if *delta > 0 => part = part.text_color(colors.increase),
                 Cell::Change(delta) if *delta < 0 => part = part.text_color(colors.decrease),
-                Cell::Text(_) if name == "状态" && label == "新启动" => part = part.text_color(colors.accent),
-                Cell::Text(_) if name == "状态" && label == "已退出" => part = part.text_color(colors.muted),
+                Cell::Text(_) if name == "状态" && label == "新启动" => {
+                    part = part.text_color(colors.accent)
+                }
+                Cell::Text(_) if name == "状态" && label == "已退出" => {
+                    part = part.text_color(colors.muted)
+                }
                 Cell::Missing | Cell::Bytes(0) => part = part.text_color(colors.muted),
-                Cell::Bytes(bytes)
-                    if view == View::Processes && !selected && self.prefs.heat =>
-                {
+                Cell::Bytes(bytes) if view == View::Processes && !selected && self.prefs.heat => {
                     part = part.bg(colors.heat(*bytes))
                 }
                 Cell::Ratio(f) if *f > 0. => {
@@ -425,6 +509,24 @@ impl Atlas {
                 .truncate()
                 .when(!left, |d| d.text_right())
                 .child(label);
+            if i == 0
+                && view == View::Processes
+                && self
+                    .prefs
+                    .studio
+                    .watches
+                    .contains_key(&cell.raw().to_lowercase())
+            {
+                part = part.child(div().mr(px(3.)).text_color(colors.accent).child("★"));
+            }
+            if i == 2 && anim.1 != 0 && remaining > 0. {
+                part = part.bg(if anim.1 > 0 {
+                    rgb(0xe79436)
+                } else {
+                    rgb(0x2aae93)
+                }
+                .opacity(0.24 * remaining));
+            }
             let mut part = part.child(text);
             if i == 0
                 && let Some(g) = group
@@ -440,13 +542,28 @@ impl Atlas {
                         .child(g.ids.len().to_string()),
                 );
             }
-            row = if let Some(tip) = tip {
-                row.child(part.id(("atlas-cell", i)).tooltip(move |window, cx| {
+            let part = part.id(("atlas-cell", i)).when_some(tip, |d, tip| {
+                d.tooltip(move |window, cx| {
                     Tooltip::new(tip.clone()).max_w(px(620.)).build(window, cx)
-                }))
+                })
+            });
+            if freeze && i == 0 {
+                row = row.child(div().w(px(actual)).flex_none());
+                sticky = Some(
+                    part.absolute()
+                        .left(-self.horizontal.offset().x)
+                        .bg(if selected {
+                            colors.selection
+                        } else {
+                            colors.surface
+                        }),
+                );
             } else {
-                row.child(part)
-            };
+                row = row.child(part);
+            }
+        }
+        if let Some(d) = sticky {
+            row = row.child(d);
         }
         row.when(selected, |d| {
             d.child(

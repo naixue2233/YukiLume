@@ -2,6 +2,7 @@
 //! a dedicated thread owns the notification-area icon, its popup menu and
 //! balloon notices. Blocking shell calls stay off the UI thread; the two
 //! threads exchange commands, a status snapshot and the latest notice.
+use crate::prefs::Hotkey;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -31,20 +32,19 @@ use windows_sys::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
                 GetMessageW, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
-                ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, KillTimer, LR_SHARED, LoadImageW,
-                MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
+                ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, KillTimer, LR_SHARED,
+                LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
                 PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SW_HIDE,
                 SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
                 SetForegroundWindow, SetMenuDefaultItem, SetTimer, SetWindowPos, ShowWindow,
                 TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_NULL,
-                WM_HOTKEY, WM_SETICON, WM_TIMER, WNDCLASSEXW,
+                TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_NULL,
+                WM_SETICON, WM_TIMER, WNDCLASSEXW,
             },
         },
     },
     core::{PCWSTR, w},
 };
-use crate::prefs::Hotkey;
 
 fn hwnd(w: &gpui_kit::Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(w).ok()?.as_raw() {
@@ -136,7 +136,7 @@ const ID_CLEAN: u32 = 5;
 const ID_TIMER: u32 = 6;
 const ID_EXIT: u32 = 7;
 
-const TIP: &str = "RAM Atlas · 内存分析器";
+const TIP: &str = "YukiLume · 内存分析器";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
@@ -145,6 +145,7 @@ pub enum TrayAction {
     Toggle,
     Refresh,
     TogglePause,
+    Interval(u64),
     Clean,
     Timer,
     Exit,
@@ -227,7 +228,9 @@ pub struct TrayStatus {
     pub timer: Option<u64>,
     pub hotkey: Hotkey,
     pub tip: String,
+    pub dots: bool,
     pub percent: Option<u8>,
+    pub interval: u64,
 }
 
 impl Default for TrayStatus {
@@ -241,7 +244,9 @@ impl Default for TrayStatus {
             timer: None,
             hotkey: Hotkey::Off,
             tip: TIP.into(),
+            dots: false,
             percent: None,
+            interval: 0,
         }
     }
 }
@@ -316,7 +321,19 @@ fn menu_entries(status: &TrayStatus) -> Vec<MenuEntry> {
         status.can_clean(),
     ));
     entries.push(MenuEntry::Separator);
-    entries.push(item(ID_EXIT, "退出 RAM Atlas", true));
+    if status.interval > 0 && !status.offline {
+        entries.push(item(0, status.tip.replace('\n', "  "), false));
+        for t in [1, 2, 5, 10, 30] {
+            let mark = if t == status.interval { "✓" } else { "  " };
+            entries.push(item(
+                100 + t as u32,
+                format!("{mark}   前台采样  ·  {t} 秒"),
+                true,
+            ));
+        }
+        entries.push(MenuEntry::Separator);
+    }
+    entries.push(item(ID_EXIT, "退出 YukiLume", true));
     entries
 }
 
@@ -332,6 +349,7 @@ fn action_for(cmd: u32) -> Option<TrayAction> {
         ID_PAUSE => TrayAction::TogglePause,
         ID_CLEAN => TrayAction::Clean,
         ID_TIMER => TrayAction::Timer,
+        101 | 102 | 105 | 110 | 130 => TrayAction::Interval(u64::from(cmd - 100)),
         ID_EXIT => TrayAction::Exit,
         _ => return None,
     })
@@ -346,11 +364,11 @@ pub fn tooltip(offline: bool, paused: bool, total: u64, available: u64) -> Strin
     let percent = crate::native_icons::percentage(total, available).unwrap_or_default();
     let free = crate::model::size(available);
     if offline {
-        format!("RAM Atlas · 只读快照 · 已用 {percent:.0}% · 可用 {free}")
+        format!("YukiLume · 只读快照 · 已用 {percent:.0}% · 可用 {free}")
     } else if paused {
-        format!("RAM Atlas · 已暂停 · 已用 {percent:.0}% · 可用 {free}")
+        format!("YukiLume · 已暂停 · 已用 {percent:.0}% · 可用 {free}")
     } else {
-        format!("RAM Atlas · 已用 {percent:.0}% · 可用 {free}")
+        format!("YukiLume · 已用 {percent:.0}% · 可用 {free}")
     }
 }
 
@@ -368,7 +386,7 @@ struct Host {
     actions: Actions,
     state: State,
     icon: RefCell<NOTIFYICONDATAW>,
-    meter: RefCell<Option<(u8, crate::native_icons::OwnedIcon)>>,
+    meter: RefCell<Option<((u8, bool, i32), crate::native_icons::OwnedIcon)>>,
     installed: Arc<AtomicBool>,
     hotkey: Cell<Option<Hotkey>>,
     hotkey_state: Arc<AtomicU8>,
@@ -394,7 +412,7 @@ impl Host {
             let mut stored = self.icon.borrow_mut();
             if let Ok(shared) = self.state.lock() {
                 set_text(&mut stored.szTip, &shared.status.tip);
-                self.update_icon(&mut stored, shared.status.percent);
+                self.update_icon(&mut stored, shared.status.percent, shared.status.dots);
             }
             *stored
         };
@@ -464,22 +482,24 @@ impl Host {
         }
     }
 
-    fn update_icon(&self, stored: &mut NOTIFYICONDATAW, percent: Option<u8>) -> bool {
+    fn update_icon(&self, stored: &mut NOTIFYICONDATAW, percent: Option<u8>, dots: bool) -> bool {
         let mut meter = self.meter.borrow_mut();
-        if meter.as_ref().map(|(n, _)| *n) == percent {
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let key = percent.map(|p| (p, dots, size));
+        if meter.as_ref().map(|(k, _)| *k) == key {
             return false;
         }
-        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-        *meter = percent.and_then(|v| crate::native_icons::meter(v, size).map(|icon| (v, icon)));
+        *meter =
+            key.and_then(|k| crate::native_icons::meter(k.0, size, dots).map(|icon| (k, icon)));
         stored.hIcon = meter
             .as_ref()
             .map_or_else(|| resource_icon(size), |(_, icon)| icon.0);
         true
     }
-    fn apply_tip(&self, tip: &str, percent: Option<u8>) {
+    fn apply_tip(&self, tip: &str, percent: Option<u8>, dots: bool) {
         let update = {
             let mut stored = self.icon.borrow_mut();
-            let changed = self.update_icon(&mut stored, percent);
+            let changed = self.update_icon(&mut stored, percent, dots);
             if !changed && same_text(&stored.szTip, tip) {
                 return;
             }
@@ -518,7 +538,7 @@ impl Host {
         if !self.installed.load(Ordering::Acquire) {
             return;
         }
-        self.apply_tip(&status.tip, status.percent);
+        self.apply_tip(&status.tip, status.percent, status.dots);
         if let Some(notice) = notice {
             self.show_notice(&notice);
         }
@@ -566,11 +586,7 @@ fn menu(hwnd: HWND, position: WPARAM, state: &State) -> Option<TrayAction> {
                 MenuEntry::Separator => {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 }
-                MenuEntry::Item {
-                    id,
-                    label,
-                    enabled,
-                } => {
+                MenuEntry::Item { id, label, enabled } => {
                     let text = wide(&label);
                     let flags = MF_STRING | if enabled { 0 } else { MF_GRAYED };
                     AppendMenuW(menu, flags, id as usize, text.as_ptr());
@@ -676,7 +692,7 @@ fn run(
         CreateWindowExW(
             0,
             CLASS,
-            w!("RAM Atlas Tray"),
+            w!("YukiLume Tray"),
             0,
             0,
             0,
@@ -923,8 +939,15 @@ mod tests {
             thread::sleep(Duration::from_millis(30));
         }
         assert!(tray.available());
-        for percent in [Some(7), Some(78), Some(100), None] {
+        for (dots, percent) in [
+            (true, Some(7)),
+            (true, Some(78)),
+            (true, Some(100)),
+            (false, Some(100)),
+            (false, None),
+        ] {
             tray.set_status(TrayStatus {
+                dots,
                 percent,
                 ..Default::default()
             });
@@ -947,7 +970,7 @@ mod tests {
                 Some(("内存清理…", true)),
                 Some(("定时清理…", true)),
                 None,
-                Some(("退出 RAM Atlas", true)),
+                Some(("退出 YukiLume", true)),
             ]
         );
         assert_eq!(default_item(&status), ID_HIDE);
@@ -972,7 +995,7 @@ mod tests {
                 Some(("内存清理…", true)),
                 Some(("定时清理 · 下次 12:34", true)),
                 None,
-                Some(("退出 RAM Atlas", true)),
+                Some(("退出 YukiLume", true)),
             ]
         );
         assert_eq!(default_item(&status), ID_SHOW);
@@ -1041,15 +1064,15 @@ mod tests {
         let available = 4 * gib;
         assert_eq!(
             tooltip(false, false, total, available),
-            "RAM Atlas · 已用 75% · 可用 4.00 GiB"
+            "YukiLume · 已用 75% · 可用 4.00 GiB"
         );
         assert_eq!(
             tooltip(false, true, total, available),
-            "RAM Atlas · 已暂停 · 已用 75% · 可用 4.00 GiB"
+            "YukiLume · 已暂停 · 已用 75% · 可用 4.00 GiB"
         );
         assert_eq!(
             tooltip(true, false, total, available),
-            "RAM Atlas · 只读快照 · 已用 75% · 可用 4.00 GiB"
+            "YukiLume · 只读快照 · 已用 75% · 可用 4.00 GiB"
         );
         assert_eq!(tooltip(false, false, 0, 0), TIP);
         assert!(tooltip(true, true, total, total).len() < 128);
@@ -1065,17 +1088,81 @@ mod tests {
     #[test]
     fn text_slots_truncate_clear_and_compare() {
         let mut slot = [0u16; 16];
-        set_text(&mut slot, "RAM Atlas");
-        assert_eq!(&slot[..10], &[82, 65, 77, 32, 65, 116, 108, 97, 115, 0]);
-        assert!(same_text(&slot, "RAM Atlas"));
+        set_text(&mut slot, "YukiLume");
+        assert_eq!(&slot[..10], &[89, 117, 107, 105, 76, 117, 109, 101, 0, 0]);
+        assert!(same_text(&slot, "YukiLume"));
         set_text(&mut slot, "RAM");
         assert_eq!(&slot[..10], &[82, 65, 77, 0, 0, 0, 0, 0, 0, 0]);
         assert!(same_text(&slot, "RAM"));
-        assert!(!same_text(&slot, "RAM Atlas"));
+        assert!(!same_text(&slot, "YukiLume"));
         let long = "a".repeat(200);
         set_text(&mut slot, &long);
-        assert_eq!(&slot[..16], &[97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 0]);
+        assert_eq!(
+            &slot[..16],
+            &[
+                97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 0
+            ]
+        );
         assert!(same_text(&slot, &"a".repeat(15)));
         assert_eq!(wide("退出").last(), Some(&0));
+    }
+}
+
+pub fn mini_alpha(w: &gpui_kit::Window, value: u8) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let Some(h) = hwnd(w) else { return false };
+    unsafe {
+        let style = GetWindowLongW(h, GWL_EXSTYLE);
+        if value == 100 {
+            SetWindowLongW(h, GWL_EXSTYLE, style & !(WS_EX_LAYERED as i32));
+            return true;
+        }
+        SetWindowLongW(h, GWL_EXSTYLE, style | WS_EX_LAYERED as i32);
+        if SetLayeredWindowAttributes(h, 0, ((value as u32 * 255) / 100) as u8, LWA_ALPHA) == 0 {
+            SetWindowLongW(h, GWL_EXSTYLE, style);
+            return false;
+        }
+    }
+    true
+}
+pub fn snap_mini(w: &gpui_kit::Window) {
+    use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+    let Some(h) = hwnd(w) else { return };
+    unsafe {
+        let mut rect = std::mem::zeroed();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if IsIconic(h) != 0
+            || IsZoomed(h) != 0
+            || GetWindowRect(h, &mut rect) == 0
+            || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0
+        {
+            return;
+        }
+        let area = monitor.rcWork;
+        let shift = |a: i32, b: i32| {
+            if a.abs() <= 18 {
+                a
+            } else if b.abs() <= 18 {
+                b
+            } else {
+                0
+            }
+        };
+        let dx = shift(area.left - rect.left, area.right - rect.right);
+        let dy = shift(area.top - rect.top, area.bottom - rect.bottom);
+        if dx != 0 || dy != 0 {
+            SetWindowPos(
+                h,
+                null_mut(),
+                rect.left + dx,
+                rect.top + dy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
     }
 }

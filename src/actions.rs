@@ -107,8 +107,10 @@ impl Atlas {
             busy: self.job.is_some(),
             heavy: self.heavy_view(),
             paused: self.paused,
+            interval: self.interval,
             timer: self.timer.remaining(),
             hotkey: self.prefs.hotkey,
+            dots: self.prefs.studio.dots,
             percent: if self.prefs.tray_percent && self.live.is_none() && !self.paused {
                 native_icons::percentage(system.total, system.available)
             } else {
@@ -138,6 +140,7 @@ impl Atlas {
             return;
         }
         self.pending_sample = None;
+        self.monitor.interrupt();
         self.paused = !self.paused;
         if !self.paused {
             self.sample();
@@ -183,7 +186,7 @@ impl Atlas {
                 } else {
                     "采样会继续运行。单击托盘图标恢复窗口，右键可退出。"
                 };
-                tray.notify(tray::Notice::info("RAM Atlas 仍在后台运行", body));
+                tray.notify(tray::Notice::info("YukiLume 仍在后台运行", body));
             }
         }
         self.sync_tray(w);
@@ -238,6 +241,18 @@ impl Atlas {
             .data
             .order(&self.query, self.sort, self.exact.as_deref());
         if self.view == View::Processes {
+            let marked = |id: &usize| {
+                self.prefs
+                    .studio
+                    .watches
+                    .contains_key(&self.data.rows[*id][0].raw().to_lowercase())
+            };
+            if self.studio.only {
+                self.order.retain(marked);
+            }
+            if !self.prefs.studio.watches.is_empty() {
+                self.order.sort_by_key(|id| !marked(id));
+            }
             self.counts =
                 self.data
                     .filter_processes(&mut self.order, self.prefs.hide_system, self.filter);
@@ -248,6 +263,22 @@ impl Atlas {
             self.sort,
             self.view == View::Processes && self.prefs.group_processes,
         );
+        if let Some(visible) = &mut self.groups.visible
+            && !self.prefs.studio.watches.is_empty()
+        {
+            let headers = &self.groups.headers;
+            visible.sort_by_key(|item| {
+                let id = match item {
+                    insights::Item::Row(id, _) => *id,
+                    insights::Item::Header(i) => headers[*i].ids[0],
+                };
+                !self
+                    .prefs
+                    .studio
+                    .watches
+                    .contains_key(&self.data.rows[id][0].raw().to_lowercase())
+            });
+        }
         if self.selection.is_some_and(|id| !self.order.contains(&id)) {
             self.selection = None;
         }
@@ -265,6 +296,20 @@ impl Atlas {
             .selection
             .and_then(|i| self.data.processes.get(i))
             .map(|p| p.key);
+        let animate = self.view == View::Processes
+            && self.chart_start.is_some()
+            && !self.hidden
+            && !self.settings_open;
+        let mut old = std::collections::HashMap::new();
+        if animate {
+            for (pos, &id) in self.order.iter().enumerate() {
+                if let Some(proc) = self.data.processes.get(id)
+                    && let Some(Cell::Bytes(n)) = self.data.rows[id].get(2)
+                {
+                    old.insert(proc.key, (pos, *n));
+                }
+            }
+        }
         self.data = Arc::new(Table::build(
             self.view,
             &self.snap,
@@ -276,14 +321,41 @@ impl Atlas {
                 selected.and_then(|key| self.data.processes.iter().position(|p| p.key == key));
         }
         self.reorder();
+        self.studio.moves.clear();
+        if animate {
+            for (pos, &id) in self.order.iter().enumerate() {
+                let k = self.data.processes[id].key;
+                if let Some(&(prev, v)) = old.get(&k)
+                    && let Cell::Bytes(n) = self.data.rows[id][2]
+                {
+                    self.studio
+                        .moves
+                        .insert(k, (prev as isize - pos as isize, n.cmp(&v) as i8));
+                }
+            }
+            self.studio.flash = Some(Instant::now());
+        }
     }
     pub(super) fn sample(&mut self) {
-        if self.live.is_some() {
+        if self.pending_sample.is_some() || self.live.is_some() {
             return;
         }
         self.sampled = Instant::now();
-        self.pending_sample = None;
-        self.accept_sample(core::sample(), self.hidden);
+        if self.headless {
+            self.accept_sample(core::sample(), self.hidden);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending_sample = Some(rx);
+        if let Err(e) = std::thread::Builder::new()
+            .name("atlas-sample".into())
+            .spawn(move || {
+                let _ = tx.send(core::sample());
+            })
+        {
+            self.pending_sample = None;
+            self.error = Some(e.to_string());
+        }
     }
 
     fn accept_sample(&mut self, result: Result<core::Sample, String>, away: bool) {
@@ -298,8 +370,10 @@ impl Atlas {
                     && dt <= self.interval * 1000 + 1500
                     && self.snap.system.timestamp_ms > 0)
                     .then(Instant::now);
+                self.snap.boot_id = core::boot_id();
                 self.snap.update(sample);
                 self.recent.push(self.snap.system.clone());
+                self.record_sample();
                 if !self.view.files() && !self.view.physical() {
                     if away {
                         self.table_dirty = true;
@@ -308,7 +382,10 @@ impl Atlas {
                     }
                 }
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.monitor.interrupt();
+                self.error = Some(e);
+            }
         }
     }
     pub(super) fn compare_at(&mut self, timestamp: u64, w: &mut Window, cx: &mut Context<Self>) {
@@ -348,6 +425,7 @@ impl Atlas {
     ) {
         self.selection = Some(id);
         if self.view == View::Processes {
+            self.studio.close = None;
             self.details = true;
             w.focus(&self.focus, cx);
             return;
@@ -409,8 +487,13 @@ impl Atlas {
             s.set_placeholder(placeholder, w, cx);
         });
     }
-    fn navigate(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
         self.interval_open = false;
+        self.studio.popup = None;
+        self.studio.history = false;
+        self.studio.time.clear();
+        self.studio.only = false;
+        self.studio.close = None;
         self.view = view;
         self.details = false;
         self.sort = if view == View::Processes {
@@ -489,7 +572,9 @@ impl Atlas {
         if self.live.is_some() {
             return;
         }
-        self.sample();
+        if self.pending_sample.is_none() {
+            self.sample();
+        }
         if self.view.physical() {
             self.worker("正在读取物理页", || {
                 let data = physical::capture()?;
@@ -506,7 +591,7 @@ impl Atlas {
         self.worker("正在打开快照", move || {
             let Some(p) = path.or_else(|| {
                 rfd::FileDialog::new()
-                    .add_filter("RAM Atlas 快照", &["ratlas"])
+                    .add_filter("YukiLume 快照", &["ratlas"])
                     .pick_file()
             }) else {
                 return Ok(Output::Cancelled);
@@ -520,17 +605,20 @@ impl Atlas {
             let Some(files) = paths.or_else(|| {
                 rfd::FileDialog::new()
                     .set_title("选择两份同一台电脑、同一次开机期间的快照")
-                    .add_filter("RAM Atlas 快照", &["ratlas"])
+                    .add_filter("YukiLume 快照", &["ratlas"])
                     .pick_files()
             }) else {
                 return Ok(Output::Cancelled);
             };
             let pair = compare::open_pair(&files)?;
+            if pair.verified {
+                return Ok(Output::VerifiedPair(pair));
+            }
             Ok(Output::Opened(pair.later, pair.path, Some(pair.earlier)))
         });
     }
 
-    fn finish(&mut self, result: TaskResult, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish(&mut self, result: TaskResult, w: &mut Window, cx: &mut Context<Self>) {
         match result {
             Ok(Output::Physical(p)) => {
                 self.snap.physical = Some(p);
@@ -547,8 +635,17 @@ impl Atlas {
                     self.rebuild();
                 }
             }
+            Ok(Output::VerifiedPair(pair)) => {
+                self.finish(
+                    Ok(Output::Opened(pair.later, pair.path, Some(pair.earlier))),
+                    w,
+                    cx,
+                );
+                self.note("已核对开机标识，正在对比同次开机的两份快照。定时清理已关闭。");
+            }
             Ok(Output::Opened(snap, path, base)) => {
                 self.timer.cancel();
+                self.monitor.interrupt();
                 self.pending_sample = None;
                 self.paused = false;
                 self.panel = None;
@@ -577,7 +674,7 @@ impl Atlas {
                 self.sample();
                 let failed = result.failed;
                 let (title, body) = if failed {
-                    ("内存清理未完全成功", timer::summary(&result.report))
+                    ("内存清理未完全成功", timer::failure(&result.report))
                 } else {
                     ("内存清理已完成", timer::summary(&result.report))
                 };
@@ -591,14 +688,43 @@ impl Atlas {
             }
             Ok(Output::Cancelled) => {}
             Err(e) => {
-                self.notify_away(w, tray::Notice::error("RAM Atlas 后台任务失败", e.clone()));
+                self.notify_away(w, tray::Notice::error("YukiLume 后台任务失败", e.clone()));
                 self.tell(e);
             }
         }
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
-        if self.login_instance.as_ref().is_some_and(login::Instance::show_requested) {
+        self.poll_alert(cx);
+        if !self.headless
+            && self
+                .studio
+                .last_bounds
+                .is_some_and(|(t, _)| t.elapsed() > Duration::from_millis(240))
+        {
+            self.studio.last_bounds = None;
+            if self.prefs.studio.snap && shell::compact(w.viewport_size()) && !self.hidden {
+                tray::snap_mini(w);
+            }
+        }
+        if !self.hidden
+            && !self.settings_open
+            && self.studio.history
+            && tray::shown(w)
+            && self
+                .studio
+                .time
+                .play
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
+        {
+            self.studio.time.play = Some(Instant::now());
+            self.time_edit(studio::Edit::Next(1), w, cx);
+        }
+        if self
+            .login_instance
+            .as_ref()
+            .is_some_and(login::Instance::show_requested)
+        {
             self.show_main(w, cx);
         }
         if self.live.is_none()
@@ -622,6 +748,9 @@ impl Atlas {
                     } else {
                         self.show_main(w, cx);
                     }
+                }
+                TrayAction::Interval(sec) => {
+                    self.change_setting(prefs::Change::Interval(sec), w, cx)
                 }
                 TrayAction::Refresh => self.refresh(),
                 TrayAction::TogglePause => self.toggle_pause(),
@@ -739,7 +868,7 @@ impl Atlas {
             && self.pending_sample.is_none()
             && self.sampled.elapsed() >= Duration::from_secs(interval)
         {
-            // At most one periodic query in flight. Pause, manual refresh and
+            // At most one periodic query in flight. Pause and
             // opening a capture drop its receiver so stale samples cannot win.
             let (tx, rx) = mpsc::channel();
             self.pending_sample = Some(rx);
@@ -766,7 +895,9 @@ impl Atlas {
         if self.hidden && !ready {
             let since = *self.tray_lost.get_or_insert_with(Instant::now);
             let waiting = self.starting_in_tray && !self.tray_seen;
-            if since.elapsed() >= tray_grace(waiting, self.tray.as_ref().is_some_and(Tray::is_alive)) {
+            if since.elapsed()
+                >= tray_grace(waiting, self.tray.as_ref().is_some_and(Tray::is_alive))
+            {
                 self.tray_lost = None;
                 self.show_main(w, cx);
                 self.note("系统托盘不可用，已恢复窗口");
@@ -796,6 +927,7 @@ impl Atlas {
         use Cmd::*;
         self.cancel_pick(w, cx);
         match cmd {
+            Studio(edit) => self.edit_studio(edit, w, cx),
             Nav(v) => {
                 self.settings_open = false;
                 self.settings_confirm = None;
@@ -852,7 +984,7 @@ impl Atlas {
                 let snap = self.snap.clone();
                 self.worker("正在保存快照", move || {
                     let Some(path) = rfd::FileDialog::new()
-                        .add_filter("RAM Atlas 快照", &["ratlas"])
+                        .add_filter("YukiLume 快照", &["ratlas"])
                         .set_file_name(format!("RAM-{}.ratlas", snap.system.timestamp_ms))
                         .save_file()
                     else {
@@ -884,7 +1016,14 @@ impl Atlas {
                 w.resize(if shell::compact(d) {
                     dims
                 } else {
-                    size(px(448.), px(476.))
+                    size(
+                        px(448.),
+                        px(if self.prefs.studio.slim && self.live.is_none() {
+                            310.
+                        } else {
+                            476.
+                        }),
+                    )
                 });
             }
             Pin => {
@@ -906,8 +1045,8 @@ impl Atlas {
                 let palette = swatches::PaletteFile::from_prefs(&self.prefs);
                 self.worker("正在导出配色", move || {
                     let Some(path) = rfd::FileDialog::new()
-                        .add_filter("RAM Atlas 配色", &["json"])
-                        .set_file_name("RAM-Atlas-colors.json")
+                        .add_filter("YukiLume 配色", &["json"])
+                        .set_file_name("YukiLume-colors.json")
                         .save_file()
                     else {
                         return Ok(Output::Cancelled);
@@ -918,7 +1057,7 @@ impl Atlas {
             }
             ImportPalette => self.worker("正在导入配色", move || {
                 let Some(path) = rfd::FileDialog::new()
-                    .add_filter("RAM Atlas 配色", &["json"])
+                    .add_filter("YukiLume 配色", &["json"])
                     .pick_file()
                 else {
                     return Ok(Output::Cancelled);
@@ -974,8 +1113,8 @@ impl Atlas {
                 let prefs = self.prefs.clone();
                 self.worker("正在导出设置", move || {
                     let Some(path) = rfd::FileDialog::new()
-                        .add_filter("RAM Atlas 设置", &["json"])
-                        .set_file_name("RAM-Atlas-settings.json")
+                        .add_filter("YukiLume 设置", &["json"])
+                        .set_file_name("YukiLume-settings.json")
                         .save_file()
                     else {
                         return Ok(Output::Cancelled);
@@ -988,7 +1127,7 @@ impl Atlas {
                 self.settings_confirm = None;
                 self.worker("正在导入设置", move || {
                     let Some(path) = rfd::FileDialog::new()
-                        .add_filter("RAM Atlas 设置", &["json"])
+                        .add_filter("YukiLume 设置", &["json"])
                         .pick_file()
                     else {
                         return Ok(Output::Cancelled);
@@ -1015,7 +1154,9 @@ impl Atlas {
                     self.note(e);
                 }
             }
-            CloseDetails => self.details = false,
+            CloseDetails => {
+                self.studio.close = Some(Instant::now());
+            }
             GroupProcesses => {
                 self.prefs.group_processes = !self.prefs.group_processes;
                 self.selection = None;

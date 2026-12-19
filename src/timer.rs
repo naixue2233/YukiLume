@@ -148,6 +148,15 @@ pub(crate) fn timer_log(result: &Outcome) -> String {
     )
 }
 
+pub(crate) fn failure(report: &str) -> String {
+    report
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .find(|line| !line.ends_with("系统已接受") && !line.trim().is_empty())
+        .unwrap_or("未收到详细错误信息")
+        .to_owned()
+}
+
 /// The final two non-empty lines of a report are the memory delta, which is
 /// the part worth surfacing in a notification.
 pub(crate) fn summary(report: &str) -> String {
@@ -173,7 +182,7 @@ pub(crate) fn outcome_notice(result: &Outcome) -> (String, String) {
         let body = if result.report.trim().is_empty() {
             "定时任务已停止。".into()
         } else {
-            format!("定时任务已停止。\n{}", summary(&result.report))
+            format!("定时任务已停止。\n{}", failure(&result.report))
         };
         ("定时清理失败".into(), body)
     } else if skipped(result) {
@@ -250,11 +259,22 @@ mod tests {
 
     #[test]
     fn notices_summarize_memory_delta_and_failures() {
+        let partial = Outcome {
+            report: "第一项  ·  系统已接受\n第二项  ·  拒绝访问\n\n可用内存  1 GiB\n变化 +0 B"
+                .into(),
+            failed: true,
+        };
+        assert!(outcome_notice(&partial).1.contains("拒绝访问"));
         let success = Outcome {
-            report: "缩减进程工作集  ·  系统已接受\n\n可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB".into(),
+            report:
+                "缩减进程工作集  ·  系统已接受\n\n可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB"
+                    .into(),
             failed: false,
         };
-        assert_eq!(summary(&success.report), "可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB");
+        assert_eq!(
+            summary(&success.report),
+            "可用内存   8.00 GiB  →  8.50 GiB\n变化   +512 MiB"
+        );
         assert_eq!(
             outcome_notice(&success),
             (

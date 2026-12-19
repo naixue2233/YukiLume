@@ -56,7 +56,7 @@ impl PaletteFile {
             return Err("配色文件超过 16 KiB".into());
         }
         let mut file: Self = serde_json::from_slice(&buf)
-            .map_err(|_| "请选择 RAM Atlas 导出的配色 JSON".to_owned())?;
+            .map_err(|_| "请选择 YukiLume 导出的配色 JSON".to_owned())?;
         if file.palette_version != 1
             || file.favorites.len() > LIMIT
             || file

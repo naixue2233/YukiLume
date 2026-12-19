@@ -234,6 +234,10 @@ impl Recent {
             .collect()
     }
 
+    pub fn samples(&self) -> impl Iterator<Item = &Arc<Sample>> {
+        self.samples.iter()
+    }
+
     pub fn find(&self, t: u64) -> Option<Arc<Sample>> {
         let index = self
             .samples
@@ -244,6 +248,7 @@ impl Recent {
 }
 
 pub struct Pair {
+    pub verified: bool,
     pub earlier: Arc<Sample>,
     pub later: Snapshot,
     pub path: PathBuf,
@@ -257,15 +262,20 @@ pub fn open_pair(paths: &[PathBuf]) -> Result<Pair, String> {
         |p: &PathBuf| Snapshot::open(p).map_err(|e| format!("无法打开 {}。{e}", p.display()));
     let first = read(a)?;
     let second = read(b)?;
+    if matches!((first.boot_id,second.boot_id),(Some(a),Some(b)) if a!=b) {
+        return Err("两份快照来自不同的开机环境，请选择同一台电脑同一次开机的快照。".into());
+    }
     if first.system.processes.is_empty() || second.system.processes.is_empty() {
         return Err("快照缺少进程列表，无法对比".into());
     }
+    let verified = first.boot_id.is_some() && second.boot_id.is_some();
     let (earlier, later, path) = match first.system.timestamp_ms.cmp(&second.system.timestamp_ms) {
         std::cmp::Ordering::Less => (first.system, second, b),
         std::cmp::Ordering::Greater => (second.system, first, a),
         std::cmp::Ordering::Equal => return Err("采集时间相同，请选择不同时间的快照".into()),
     };
     Ok(Pair {
+        verified,
         earlier,
         later,
         path: path.clone(),

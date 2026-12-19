@@ -7,6 +7,7 @@ use winreg::{
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+// Keep the existing Run value so Windows remembers the user's startup choice.
 const NAME: &str = "RAM Atlas";
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]

@@ -5,22 +5,18 @@
 //! global-hotkey registration) is never treated as truth in this file: it is
 //! read back from Windows or reported by the tray thread so the UI cannot
 //! claim something that did not happen.
-use crate::model::{UnitStyle, View};
 use crate::accent;
+use crate::model::{UnitStyle, View};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::{
-    UI::{
-        Input::KeyboardAndMouse::{
-            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_R, VK_SPACE,
-        },
-        Shell::ShellExecuteW,
-        WindowsAndMessaging::SW_SHOWNORMAL,
-    },
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_R, VK_SPACE},
+    Shell::ShellExecuteW,
+    WindowsAndMessaging::SW_SHOWNORMAL,
 };
 
 pub const CONFIG_VERSION: u32 = 1;
@@ -30,9 +26,9 @@ pub const DEFAULT_BACKGROUND_INTERVAL: u64 = 5;
 pub const INTERVALS: [u64; 5] = [1, 2, 5, 10, 30];
 pub const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
-pub const REPO_URL: &str = "https://github.com/naixue2233/ram-atlas";
-pub const ISSUES_URL: &str = "https://github.com/naixue2233/ram-atlas/issues";
-pub const README_URL: &str = "https://github.com/naixue2233/ram-atlas#readme";
+pub const REPO_URL: &str = "https://github.com/naixue2233/YukiLume";
+pub const ISSUES_URL: &str = "https://github.com/naixue2233/YukiLume/issues";
+pub const README_URL: &str = "https://github.com/naixue2233/YukiLume#readme";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -148,7 +144,8 @@ pub enum AccentMode {
 }
 
 impl AccentMode {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::System, "跟随系统"), (Self::Custom, "自定义")];
+    pub const ALL: [(Self, &'static str); 2] =
+        [(Self::System, "跟随系统"), (Self::Custom, "自定义")];
 }
 
 /// What happens when the user closes the main window. `Ask` shows a confirmation
@@ -237,6 +234,7 @@ impl Hotkey {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub studio: crate::studio::Options,
     pub theme: ThemePref,
     pub font_scale: FontScale,
     pub font: Option<String>,
@@ -297,6 +295,7 @@ fn default_background_interval() -> u64 {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            studio: Default::default(),
             theme: ThemePref::System,
             font_scale: FontScale::Default,
             font: None,
@@ -361,6 +360,7 @@ impl Prefs {
 
     /// Restores safe values for hand-edited or imported files.
     pub fn sanitize(&mut self) {
+        self.studio.sanitize();
         crate::swatches::normalize(&mut self.favorites);
         crate::swatches::normalize(&mut self.recent_colors);
         self.accent_color = accent::normalize_hex(&self.accent_color)
@@ -427,7 +427,8 @@ fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(e) => return Err(format!("无法读取设置文件：{e}")),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("无法读取设置文件：{e}"))?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err("设置文件过大（上限 1 MiB），已保留原文件".into());
@@ -465,7 +466,9 @@ pub fn load_from(path: &Path) -> Result<Prefs, String> {
                 Ok(()) => format!("原文件已备份为 {}", backup.display()),
                 Err(_) => "原文件未能备份".into(),
             };
-            return Err(format!("设置文件无法解析，已使用默认设置（{backup_note}）：{e}"));
+            return Err(format!(
+                "设置文件无法解析，已使用默认设置（{backup_note}）：{e}"
+            ));
         }
     };
     let mut prefs = file.settings;
@@ -514,6 +517,7 @@ fn write_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
 pub fn export(prefs: &Prefs, path: &Path) -> Result<(), String> {
     let mut clean = prefs.clone();
     clean.sanitize();
+    clean.studio.capture = false;
     let file = ConfigFile {
         version: CONFIG_VERSION,
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -647,8 +651,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 /// whether to exit after this succeeds.
 pub fn relaunch_elevated() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位程序路径：{e}"))?;
-    shell_execute("runas", &exe.display().to_string())
-        .map_err(|e| format!("{e}；授权可能已被取消"))
+    shell_execute("runas", &exe.display().to_string()).map_err(|e| format!("{e}；授权可能已被取消"))
 }
 
 #[cfg(test)]
@@ -661,7 +664,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ramatlas-prefs-{stamp}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ramatlas-prefs-{stamp}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -672,7 +676,9 @@ mod tests {
         assert_eq!(defaults.theme, ThemePref::System);
         assert_eq!(defaults.interval, 1);
         assert_eq!(defaults.background_interval, 5);
-        assert!(defaults.close_to_tray && defaults.ask_on_close && defaults.notify && defaults.heat);
+        assert!(
+            defaults.close_to_tray && defaults.ask_on_close && defaults.notify && defaults.heat
+        );
         assert_eq!(defaults.close_behavior(), CloseBehavior::Ask);
         assert_eq!(defaults.accent_mode, AccentMode::System);
         assert_eq!(defaults.accent_color, accent::DEFAULT_HEX);
@@ -817,9 +823,12 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), original);
         reset_file(&path).unwrap();
         assert!(load_from(&path).is_ok());
-        assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|e|
-            e.path() != path && fs::read(e.path()).unwrap() == original
-        ));
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|e| e.path() != path && fs::read(e.path()).unwrap() == original)
+        );
     }
 
     #[test]

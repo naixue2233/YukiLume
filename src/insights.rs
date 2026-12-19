@@ -126,18 +126,28 @@ impl Atlas {
             .and_then(|s| locate(s).map(|i| &s.processes[i]));
         let proc = current.or(previous)?;
         let p = colors(self.dark);
-        let history = if self.live.is_none() {
-            self.recent.process_history(key)
-        } else {
-            vec![]
-        };
+        let mut cache = self.monitor.recent_curve.borrow_mut();
+        if self.live.is_none() && cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            *cache = Some((
+                key,
+                self.recent
+                    .process_history(key)
+                    .into_iter()
+                    .map(|(t, v)| (t, v.clone()))
+                    .collect(),
+            ));
+        }
+        let history = cache
+            .as_ref()
+            .filter(|_| self.live.is_none())
+            .map_or(&[][..], |(_, h)| h.as_slice());
         let reference = if self.base.is_some() {
             previous
         } else {
             history
                 .first()
                 .filter(|_| history.len() > 1)
-                .map(|(_, p)| *p)
+                .map(|(_, p)| p)
         };
         let pair = |title: &'static str, value: String| {
             row()
@@ -271,12 +281,66 @@ impl Atlas {
                 "句柄",
                 count(proc.handles, reference.map(|p| p.handles)),
             ));
+        if self.live.is_none() && current.is_some() {
+            let name = proc.name.to_lowercase();
+            let limit = self.prefs.studio.watches.get(&name);
+            let mut actions = row().flex_wrap().gap(px(5.));
+            for (i, (v, n)) in [
+                (0, "仅关注"),
+                (512, "512 MiB"),
+                (1024, "1 GiB"),
+                (2048, "2 GiB"),
+                (4096, "4 GiB"),
+                (8192, "8 GiB"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                actions = actions.child(self.setting_chip(
+                    p,
+                    "watch-limit",
+                    i,
+                    n,
+                    limit == Some(&v),
+                    Cmd::Studio(studio::Edit::Limit(v)),
+                    cx,
+                ));
+            }
+            body = body
+                .child(
+                    row()
+                        .child(bold("同名工作集预警", 13., p.ink))
+                        .child(spacer())
+                        .child(self.btn(
+                            "pin-name",
+                            Cmd::Studio(studio::Edit::Watch),
+                            "",
+                            if limit.is_some() {
+                                "取消关注"
+                            } else {
+                                "关注"
+                            },
+                            "",
+                            cx,
+                        )),
+                )
+                .child(actions);
+            if let Some((_, _, growth)) = self.monitor.rising.iter().find(|(id, _, _)| *id == key) {
+                body = body.child(text(
+                    format!("10 分钟私有提交持续增长 +{}", bytes(*growth)),
+                    12.,
+                    p.accent,
+                ));
+            }
+        }
         Some(
             column()
-                .w(px(298.))
+                .relative()
+                .w(px(self.prefs.studio.detail as f32))
+                .max_w(relative(0.53))
                 .ml(px(10.))
                 .flex_none()
-                .rounded(px(9.))
+                .rounded(px(self.prefs.studio.radius as f32))
                 .overflow_hidden()
                 .border_1()
                 .border_color(p.border)
@@ -309,6 +373,26 @@ impl Atlas {
                         .flex_1()
                         .min_h_0()
                         .child(body),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(px(6.))
+                        .cursor_col_resize()
+                        .hover(move |s| s.bg(p.accent.opacity(0.35)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|a, e: &MouseDownEvent, _, cx| {
+                                a.studio.drag = Some(studio::Drag::Pane(
+                                    e.position.x.into(),
+                                    a.prefs.studio.detail as f32,
+                                ));
+                                cx.stop_propagation();
+                            }),
+                        ),
                 ),
         )
     }
