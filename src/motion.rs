@@ -1,10 +1,10 @@
 //! Shared motion primitives for RAM Atlas.
 //!
-//! Values come from gpui-component's semantic `MotionTokens` so the app's
-//! motion matches the component library it is built on:
+//! Dialogs and switches follow the theme defaults. Navigation uses a
+//! shorter curve to stay responsive when users switch views repeatedly.
 //!
-//! * enter: 180 ms with the enter curve (strong ease-out)
-//! * moving indicators: the 280 ms `spring_move` response (damping 0.85)
+//! * pages: short, partial fade on a stationary surface; dialogs use the full enter curve
+//! * moving indicators: interruptible, nearly critically damped
 //! * switch knobs: the 180 ms `spring_control` response (snappier than the
 //!   library's own switch, which uses `spring_move`)
 //!
@@ -20,21 +20,16 @@ use gpui_kit::component::theme::MotionTokens;
 use gpui_kit::*;
 use std::time::Duration;
 
-/// Distance a page/section rises while fading in. Matches `distance_medium`
+/// Distance a dialog rises while fading in. Matches `distance_medium`
 /// (0.5 rem) from the design tokens.
 const ENTER_RISE: f32 = 8.0;
 
 /// Precision for index-based springs; well below a pixel at these track widths.
 const INDEX_EPSILON: f32 = 0.005;
 
-/// Spring used when an indicator travels across the screen.
-///
-/// Mirrors `MotionTokens::spring_move` (response 280 ms, damping ratio 0.85).
-/// gpui-base exposes that token as an opaque `Spring`, while GPUI's element
-/// spring API takes physical `SpringConfig` parameters, so the coefficient is
-/// derived here from the same response and damping values.
+/// Follow the current velocity through repeated clicks without a visible bounce.
 pub(super) fn move_spring() -> SpringConfig {
-    spring_config(MotionTokens::default().duration_slow, 0.85)
+    spring_config(Duration::from_millis(230), 0.96)
 }
 
 /// Spring used for small control state changes (switch knobs).
@@ -56,7 +51,18 @@ pub(super) fn enter_animation() -> Animation {
     Animation::new(tokens.duration_normal).with_easing(move |progress| easing.sample(progress))
 }
 
-/// Fades a page, section, or dialog in while it rises a short distance.
+/// Keep the new content visible on the very first frame. Avoid moving the
+/// window chrome or changing layout dimensions during rapid navigation.
+pub(super) fn page(id: impl Into<ElementId>, element: Div) -> AnimationElement<Div> {
+    let enter = Animation::new(Duration::from_millis(165)).with_easing(|t| 1.0 - (1.0 - t).powi(3));
+    element.with_animation(id, enter, |this, t| {
+        this.opacity(0.80 + 0.20 * t)
+            .relative()
+            .top(px(4. * (1. - t)))
+    })
+}
+
+/// Dialogs keep their more distinct entrance.
 ///
 /// The animation is keyed by `id`: give the same logical destination a stable
 /// id so it animates once on mount/change, and a fresh id when the user

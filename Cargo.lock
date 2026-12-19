@@ -5992,6 +5992,7 @@ dependencies = [
  "flate2",
  "gpui-kit",
  "gpui-pre-windows",
+ "image",
  "raw-window-handle",
  "rfd",
  "serde",

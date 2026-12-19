@@ -13,6 +13,7 @@ mod modal;
 mod motion;
 mod model;
 mod physical;
+mod picker;
 mod prefs;
 #[cfg(feature = "preview")]
 mod preview;
@@ -74,6 +75,7 @@ enum Cmd {
     SettingsSection(settings::Section),
     Set(prefs::Change),
     ApplyAccent,
+    TogglePicker,
     SettingsConfirm(settings::Confirm),
     SettingsCancel,
     ClearSettingsSearch,
@@ -139,6 +141,7 @@ struct Atlas {
     font_search: Entity<InputState>,
     font_query: String,
     accent_input: Entity<InputState>,
+    picker: picker::Picker,
     accent_error: Option<String>,
     last_hotkey: Option<HotkeyState>,
     hidden: bool,
@@ -331,6 +334,7 @@ impl Atlas {
             pinned,
             admin: core::elevated(),
             tray,
+            picker: picker::Picker::new(&prefs.accent_color),
             prefs,
             fonts,
             system_dark,
@@ -401,6 +405,8 @@ impl Atlas {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.ensure_ticker(window, cx);
+            } else {
+                this.cancel_pick(window, cx);
             }
         })
         .detach();

@@ -30,6 +30,33 @@ fn click(w: &mut Window, cx: &mut App, x: f32, y: f32) {
     );
     w.draw(cx).clear(cx);
 }
+fn drag_color(w: &mut Window, cx: &mut App, entity: &Entity<Atlas>, from: (f32, f32), to: (f32, f32)) {
+    let initial = entity.read(cx).prefs.accent_color.clone();
+    let position = point(px(from.0), px(from.1));
+    w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+    w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+        position, button: MouseButton::Left, click_count: 1, ..Default::default()
+    }), cx);
+    assert!(entity.read(cx).picker.active(), "drag did not start at {from:?}");
+    for step in 1..=6 {
+        let t = step as f32 / 6.;
+        let position = point(px(from.0+(to.0-from.0)*t), px(from.1+(to.1-from.1)*t));
+        w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+            position, pressed_button: Some(MouseButton::Left), ..Default::default()
+        }), cx);
+        w.draw(cx).clear(cx);
+        assert_eq!(entity.read(cx).prefs.accent_color, initial, "drag must only preview");
+    }
+    let preview = accent::hex(accent::base());
+    assert_ne!(preview, initial);
+    w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+        position: point(px(to.0),px(to.1)), button: MouseButton::Left, click_count: 1, ..Default::default()
+    }), cx);
+    assert_eq!(entity.read(cx).prefs.accent_color, preview);
+    assert!(!entity.read(cx).picker.active());
+    w.draw(cx).clear(cx);
+}
+
 pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels>, cx: &mut App) {
     let dir = PathBuf::from(std::env::var_os("ATLAS_PREVIEW").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
@@ -234,6 +261,10 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "accent-purple-light.png",
             "accent-purple-dark.png",
             "accent-wheel.png",
+            "accent-picker.png",
+            "accent-collapsed.png",
+            "accent-wheel-light.png",
+            "accent-wheel-narrow.png",
         ]
         .into_iter()
         .enumerate()
@@ -316,7 +347,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 click(w, cx, 250., 169.);
                                 assert_eq!(entity.read(cx).settings_section, settings::Section::Appearance);
                                 // The category switch just started the content
-                                // entrance; the card is still ~8 px lower.
+                                // entrance; the card is still ~4 px lower.
                                 click(w, cx, 1180., 510.);
                                 assert_eq!(entity.read(cx).panel, Some(Panel::Font));
                             }
@@ -394,6 +425,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                     prefs::AccentMode::Custom
                                 );
                                 assert_eq!(entity.read(cx).prefs.accent_color, "#4F8EF7");
+                                assert!(!entity.read(cx).picker.expanded);
                             }
                             19 => {
                                 click(w, cx, 635., 372.);
@@ -428,13 +460,48 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                 assert!(app.dark);
                             }
                             23 => {
-                                click(w, cx, 1150., 384.);
-                                let expected = accent::hex(accent::from_hsl(0.0, 0.72, 0.55));
-                                assert_eq!(
-                                    entity.read(cx).prefs.accent_color,
-                                    expected,
-                                    "hue wheel click"
-                                );
+                                click(w, cx, 709., 418.);
+                                assert!(entity.read(cx).picker.expanded);
+                            }
+                            24 => {
+                                let initial = entity.read(cx).prefs.accent_color.clone();
+                                // Empty corners of the bounding square are not colors.
+                                click(w, cx, 980., 337.);
+                                assert_eq!(entity.read(cx).prefs.accent_color, initial);
+                                let position = point(px(1068.),px(410.));
+                                w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                                    position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                                }), cx);
+                                assert!(entity.read(cx).picker.active());
+                                assert_ne!(accent::hex(accent::base()), initial);
+                                w.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                                    keystroke: Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false
+                                }),cx);
+                                w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                                    position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                                }), cx);
+                                assert!(!entity.read(cx).picker.active());
+                                assert_eq!(accent::hex(accent::base()), initial);
+                                assert_eq!(entity.read(cx).prefs.accent_color, initial);
+                                drag_color(w, cx, &entity, (1030., 408.), (1195., 452.));
+                                drag_color(w, cx, &entity, (1050., 433.), (992., 433.));
+                                drag_color(w, cx, &entity, (999., 551.), (1130., 551.));
+                            }
+                            25 => {
+                                let chosen = entity.read(cx).prefs.accent_color.clone();
+                                click(w, cx, 709., 418.);
+                                assert!(!entity.read(cx).picker.expanded);
+                                assert_eq!(entity.read(cx).prefs.accent_color, chosen);
+                            }
+                            26 => {
+                                click(w, cx, 1070., 203.);
+                                click(w, cx, 476., 380.);
+                                click(w, cx, 709., 418.);
+                                assert!(entity.read(cx).picker.expanded);
+                                assert_eq!(entity.read(cx).prefs.accent_color, "#4F8EF7");
+                            }
+                            27 => {
+                                w.resize(size(px(448.), px(882.)));
                             }
                             _ => {}
                         }
@@ -481,6 +548,8 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
         cx.update(|cx| {
             handle
                 .update(cx, |_, w, cx| {
+                    // Rebuild hitboxes after leaving the narrow window.
+                    w.draw(cx).clear(cx);
                     click(w, cx, 249., 776.);
                     assert!(entity.read(cx).interval_open, "interval picker open");
                     w.draw(cx).clear(cx);

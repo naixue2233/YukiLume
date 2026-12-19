@@ -259,7 +259,7 @@ impl Atlas {
             .w_full()
             .rounded(px(5.))
             .cursor_pointer()
-            .when(selected, |d| {
+            .when(selected && cmd == Settings, |d| {
                 d.bg(p.selected).child(
                     div()
                         .absolute()
@@ -273,7 +273,9 @@ impl Atlas {
             })
             .when(!selected, |d| d.hover(move |s| s.bg(p.hover)))
             .active(|s| s.opacity(0.75))
-            .child(row().w(px(43.)).justify_center().child(icon(glyph, 16.)))
+            .child(row().w(px(43.)).justify_center().child(
+                icon(glyph, 16.).text_color(if selected { p.accent } else { p.ink })
+            ))
             .when(!narrow, |d| d.child(text(name, 13.5, p.ink)))
             .when(narrow, |d| {
                 d.tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
@@ -299,6 +301,18 @@ impl Atlas {
             .pb(px(9.))
             .gap(px(3.))
             .child(self.nav_row("collapse", Collapse, "\u{e700}", "导航", true, cx));
+        // The eight views share a single spring, including the space taken by
+        // the two separators. Keep settings in its own bottom-aligned slot.
+        let index = View::ALL.iter().position(|v| *v == self.view).unwrap_or_default();
+        let top = index * 42 + usize::from(index >= 3) * 16 + usize::from(index >= 6) * 16;
+        let indicator = div().absolute().left_0().w_full().h(px(39.)).rounded(px(5.))
+            .bg(p.selected)
+            .when(self.settings_open, |v| v.opacity(0.))
+            .with_spring("main-nav-selection", motion::index_spring(top as f32 / 42.),
+                |v, y| v.top(px((y * 42.).clamp(0., 326.))))
+            .child(div().absolute().left_0().top(px(11.)).w(px(3.)).h(px(17.))
+                .rounded(px(2.)).bg(p.accent));
+        let mut items = column().relative().w_full().flex_none().gap(px(3.)).child(indicator);
         for (id, v, glyph) in [
             ("process", Processes, "\u{e9d9}"),
             ("overview", Overview, "\u{e9f9}"),
@@ -310,11 +324,11 @@ impl Atlas {
             ("details", Details, "\u{e8a5}"),
         ] {
             if v == Usage || v == Files {
-                left = left.child(bar());
+                items = items.child(bar());
             }
-            left = left.child(self.nav_row(id, Nav(v), glyph, v.title(), narrow, cx));
+            items = items.child(self.nav_row(id, Nav(v), glyph, v.title(), narrow, cx));
         }
-        left = left.child(spacer());
+        left = left.child(items).child(spacer());
         if self.live.is_none() {
             left = left.child(self.nav_row(
                 "schedule",
@@ -840,6 +854,11 @@ impl Atlas {
     }
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
+        if self.picker.active() {
+            if key == "escape" { self.cancel_pick(w, cx); }
+            cx.stop_propagation();
+            return;
+        }
         if self.panel.is_some() {
             if key == "escape" {
                 if self.panel == Some(Panel::Font) && !self.font_query.is_empty() {
@@ -909,6 +928,26 @@ impl Render for Atlas {
             .overflow_hidden()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::keys))
+            .when(self.settings_open && self.panel.is_none(), |root| {
+                root.on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
+                    if a.picker.active() {
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            a.preview_pick(e.position, w, cx);
+                        } else {
+                            a.cancel_pick(w, cx);
+                        }
+                    }
+                }))
+                .capture_any_mouse_up(cx.listener(|a, e: &MouseUpEvent, w, cx| {
+                    if e.button == MouseButton::Left && a.picker.active() {
+                        a.finish_pick(e.position, w, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|a, e: &MouseUpEvent, w, cx| {
+                    a.finish_pick(e.position, w, cx);
+                }))
+            })
             .on_drop(cx.listener(|a, paths: &ExternalPaths, _, cx| {
                 if a.panel.is_none()
                     && !a.settings_open
@@ -953,7 +992,7 @@ impl Render for Atlas {
         } else if mini {
             root = root.child(self.small_view(cx));
         } else {
-            let mut content = column()
+            let frame = column()
                 .flex_1()
                 .h_full()
                 .px(px(18.))
@@ -967,6 +1006,7 @@ impl Render for Atlas {
                 .border_t_1()
                 .border_color(p.border)
                 .child(self.toolbar(s.width >= px(1100.), cx));
+            let mut content = column().flex_1().min_h_0().w_full();
             if self.view == View::Overview {
                 content = content.child(
                     div()
@@ -1045,13 +1085,13 @@ impl Render for Atlas {
                                     .h((s.height - px(53.)).max(px(509.))),
                             ),
                     )
-                    .child(motion::enter(
+                    .child(frame.child(motion::page(
                         (
                             "main-content-enter",
                             self.view as usize * 2 + usize::from(self.live.is_some()),
                         ),
-                        content.child(self.footer(cx)),
-                    )),
+                        content,
+                    )).child(self.footer(cx))),
             );
         }
         if let Some(panel) = self.panel {

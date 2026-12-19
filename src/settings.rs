@@ -129,6 +129,7 @@ impl Atlas {
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         self.settings_open = true;
+        self.picker.expanded = false;
         self.settings_confirm = None;
         w.focus(&self.focus, cx);
         cx.notify();
@@ -141,6 +142,7 @@ impl Atlas {
         cx: &mut Context<Self>,
     ) {
         self.settings_section = section;
+        self.picker.expanded = false;
         self.settings_confirm = None;
         if !self.settings_query.is_empty() {
             self.settings_query.clear();
@@ -180,6 +182,7 @@ impl Atlas {
 
     pub(super) fn sync_accent_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self.prefs.accent_color.clone();
+        self.picker.sync(&text);
         self.accent_input
             .update(cx, |state, cx| state.set_value(text, w, cx));
     }
@@ -191,12 +194,7 @@ impl Atlas {
         self.dark = self.resolved_dark(w.appearance());
         model::set_font_scale(self.prefs.font_scale.percent());
         w.set_rem_size(px(16. * model::font_scale()));
-        accent::set_base(self.prefs.accent_base());
-        shell::theme(
-            self.dark,
-            prefs::resolve_font(&self.prefs, &self.fonts),
-            cx,
-        );
+        self.update_theme(cx);
         model::set_unit_style(self.prefs.units);
         self.interval = self.prefs.interval;
         self.notifications = self.prefs.notify;
@@ -223,6 +221,21 @@ impl Atlas {
         true
     }
 
+    // Switching themes or accents should not sort the current table or
+    // touch the native window, tray and hotkey state.
+    fn update_theme(&mut self, cx: &mut Context<Self>) {
+        accent::set_base(self.prefs.accent_base());
+        shell::theme(self.dark, prefs::resolve_font(&self.prefs, &self.fonts), cx);
+        cx.notify();
+    }
+
+    pub(super) fn commit_accent(&mut self, cx: &mut Context<Self>) {
+        self.update_theme(cx);
+        if self.save_prefs(cx) {
+            self.note(format!("已应用主题颜色 {}", accent::hex(accent::base())));
+        }
+    }
+
     pub(super) fn change_setting(
         &mut self,
         change: Change,
@@ -232,7 +245,9 @@ impl Atlas {
         match change {
             Change::Theme(theme) => {
                 self.prefs.theme = theme;
-                self.apply_live(w, cx);
+                self.system_dark = system_dark(w.appearance());
+                self.dark = self.resolved_dark(w.appearance());
+                self.update_theme(cx);
                 self.save_prefs(cx);
             }
             Change::FontScale(scale) => {
@@ -244,20 +259,19 @@ impl Atlas {
             }
             Change::AccentMode(mode) => {
                 self.prefs.accent_mode = mode;
+                self.picker.expanded = false;
                 self.accent_error = None;
                 if mode == AccentMode::Custom {
                     self.sync_accent_input(w, cx);
                 }
-                self.apply_live(w, cx);
-                self.save_prefs(cx);
+                self.commit_accent(cx);
             }
             Change::AccentColor(value) => {
                 self.prefs.accent_mode = AccentMode::Custom;
                 self.prefs.accent_color = accent::hex(value);
                 self.accent_error = None;
                 self.sync_accent_input(w, cx);
-                self.apply_live(w, cx);
-                self.save_prefs(cx);
+                self.commit_accent(cx);
             }
             Change::Font(index) => {
                 let Some(family) = self.fonts.get(index).cloned() else {
@@ -355,6 +369,7 @@ impl Atlas {
         }
         self.settings_error = None;
         self.prefs = imported;
+        self.picker.expanded = false;
         self.settings_confirm = None;
         self.accent_error = None;
         self.sync_accent_input(w, cx);
@@ -373,6 +388,7 @@ impl Atlas {
         }
         self.settings_error = None;
         self.prefs = Prefs::default();
+        self.picker.expanded = false;
         if !self.headless && let Err(e) = prefs::set_auto_start(false) {
             self.prefs.auto_start = prefs::auto_start_enabled();
             self.note(format!("偏好已重置，无法移除开机启动项：{e}"));
@@ -767,69 +783,6 @@ impl Atlas {
             .tooltip(move |w, cx| Tooltip::new(accent::hex(value)).build(w, cx))
     }
 
-    fn hue_wheel(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        const SIZE: f32 = 140.;
-        const DOT: f32 = 16.;
-        const RING: f32 = 54.;
-        let center = SIZE / 2.;
-        let selected = accent::parse_hex(&self.prefs.accent_color);
-        let current = selected.unwrap_or(accent::DEFAULT_CUSTOM);
-        let mut wheel = div().relative().size(px(SIZE)).flex_none();
-        for index in 0..24u32 {
-            let hue = index as f32 / 24.;
-            let value = accent::from_hsl(hue, 0.72, 0.55);
-            let theta = hue * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let x = center + RING * theta.cos() - DOT / 2.;
-            let y = center + RING * theta.sin() - DOT / 2.;
-            let is_selected = selected == Some(value);
-            wheel = wheel.child(
-                div()
-                    .id(("hue-wheel", index as usize))
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .size(px(DOT))
-                    .rounded_full()
-                    .bg(rgb(value))
-                    .border_2()
-                    .border_color(if is_selected { p.ink } else { p.card })
-                    .cursor_pointer()
-                    .hover(move |s| s.opacity(0.82))
-                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                        w.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        a.command(Cmd::Set(Change::AccentColor(value)), w, cx)
-                    }))
-                    .tooltip(move |w, cx| Tooltip::new(accent::hex(value)).build(w, cx)),
-            );
-        }
-        wheel = wheel.child(
-            div()
-                .absolute()
-                .left(px(center - 25.))
-                .top(px(center - 25.))
-                .size(px(50.))
-                .rounded_full()
-                .bg(rgb(current))
-                .border_2()
-                .border_color(p.border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(selected.is_some(), |d| {
-                    d.child(icon("\u{e73e}", 14.).text_color(rgb(accent::contrast_ink(current))))
-                }),
-        );
-        column()
-            .items_center()
-            .gap(px(4.))
-            .flex_none()
-            .child(wheel)
-            .child(text("色轮 · 点击色相", 11., p.muted))
-    }
-
     fn confirm_row(
         &self,
         p: Palette,
@@ -960,7 +913,7 @@ impl Atlas {
         }
 
         if self.setting_matches(
-            "主题颜色 强调色 主题色 颜色 自定义 跟随系统 色轮 色相 取色 color wheel theme",
+            "主题颜色 强调色 主题色 颜色 自定义 跟随系统 更多自定义 调色板 圆形色谱图 色轮 色相 取色 饱和度 明度 亮度 color wheel spectrum hsv theme",
         ) {
             let mode = self.prefs.accent_mode;
             let options = AccentMode::ALL.map(|(value, label)| {
@@ -970,7 +923,7 @@ impl Atlas {
                     Cmd::Set(Change::AccentMode(value)),
                 )
             });
-            let mut body = column().gap(px(10.)).w_full();
+            let mut body = column().gap(px(10.)).min_w_0();
             body = body.child(
                 row()
                     .gap(px(10.))
@@ -985,30 +938,30 @@ impl Atlas {
                     )),
             );
             if mode == AccentMode::Custom {
-                let selected = accent::parse_hex(&self.prefs.accent_color);
+                let selected = self.picker.value();
                 let mut swatches = row().flex_wrap().gap(px(6.));
                 for (index, value) in accent::PRESETS.into_iter().enumerate() {
                     swatches = swatches.child(self.accent_swatch(
                         p,
                         index,
                         value,
-                        selected == Some(value),
+                        selected == value,
                         cx,
                     ));
                 }
-                let mut controls = column().gap(px(10.)).flex_1().min_w_0();
-                controls = controls.child(
+                body = body.child(
                     row()
                         .gap(px(10.))
                         .items_center()
                         .child(text("预设", 12.5, p.muted))
                         .child(swatches),
                 );
-                controls = controls.child(
+                body = body.child(
                     row()
                         .gap(px(8.))
                         .items_center()
-                        .child(text("自定义", 12.5, p.muted))
+                        .flex_wrap()
+                        .child(color_dot(p, selected))
                         .child(
                             Input::new(&self.accent_input)
                                 .bg(p.card)
@@ -1022,10 +975,18 @@ impl Atlas {
                             Cmd::ApplyAccent,
                             "应用",
                             cx,
-                        )),
+                        ))
+                        .child(self.btn(
+                            "accent-more",
+                            Cmd::TogglePicker,
+                            if self.picker.expanded { "\u{e70e}" } else { "\u{e70d}" },
+                            if self.picker.expanded { "收起色谱" } else { "更多自定义" },
+                            "",
+                            cx,
+                        ).text_color(p.accent)),
                 );
                 if let Some(error) = &self.accent_error {
-                    controls = controls.child(
+                    body = body.child(
                         div()
                             .text_size(model::font_px(12.))
                             .line_height(model::font_px(18.))
@@ -1033,24 +994,14 @@ impl Atlas {
                             .child(error.clone()),
                     );
                 }
-                controls = controls.child(
-                    div()
-                        .text_size(model::font_px(12.))
-                        .line_height(model::font_px(18.))
-                        .text_color(p.muted)
-                        .child("输入 #RRGGBB 或 3 位 / 6 位十六进制颜色，例如 #4F8EF7；按 Enter 或点「应用」生效。"),
-                );
-                let wheel = self.hue_wheel(p, cx);
-                if stacked {
-                    body = body.child(column().gap(px(10.)).child(controls).child(wheel));
-                } else {
-                    body = body.child(
-                        row()
-                            .gap(px(16.))
-                            .items_start()
-                            .child(controls)
-                            .child(wheel),
-                    );
+                if self.picker.expanded {
+                    if stacked {
+                        body = body.child(
+                            row().w_full().justify_center()
+                                .child(motion::page("accent-wheel", self.color_picker(p, cx))),
+                        );
+                    }
+                    body = body.child(self.setting_desc(p, "在圆盘内点选或拖动，越靠近圆心颜色越淡。松开鼠标保存，按 Esc 撤销本次拖动。"));
                 }
             } else {
                 body = body.child(
@@ -1065,10 +1016,11 @@ impl Atlas {
                         )),
                 );
             }
-            let (light, dark) = accent::resolved_pair(self.prefs.accent_base());
+            let (light, dark) = accent::resolved_pair(accent::base());
             body = body.child(
                 row()
-                    .gap(px(14.))
+                    .gap(px(12.))
+                    .flex_wrap()
                     .items_center()
                     .child(text("应用效果", 12.5, p.muted))
                     .child(
@@ -1091,12 +1043,17 @@ impl Atlas {
                     .text_size(model::font_px(12.))
                     .line_height(model::font_px(18.))
                     .text_color(p.muted)
-                    .child("浅色与深色主题会按可读性微调所选颜色的明度，应用效果显示实际使用的强调色。"),
+                    .child("为保证可读性，浅色和深色主题会分别调整颜色明度。"),
             );
+            if mode == AccentMode::Custom && self.picker.expanded && !stacked {
+                body = row().w_full().gap(px(18.)).items_start()
+                    .child(body.flex_1())
+                    .child(motion::page("accent-wheel", self.color_picker(p, cx)));
+            }
             cards.push(self.setting_card_body(
                 p,
                 "主题颜色",
-                self.setting_desc(p, "强调色用于选中标记、按钮、图表高亮与进程热力着色。跟随系统会读取 Windows 强调色；自定义可使用色轮、预设或输入任意颜色。"),
+                self.setting_desc(p, "选中标记、按钮、图表与进程热力着色使用此颜色。可跟随 Windows 或自定义。"),
                 body,
             ));
         }
@@ -1943,7 +1900,7 @@ impl Atlas {
         // Only category switches animate the card column. Typing in search
         // updates results in place; keyboard-driven data should not move.
         let enter_key = self.settings_section as usize;
-        let content = motion::enter(("settings-content", enter_key), content);
+        let content = motion::page(("settings-content", enter_key), content);
         let scroll = div()
             .flex_1()
             .min_h_0()

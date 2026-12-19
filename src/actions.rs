@@ -150,6 +150,7 @@ impl Atlas {
         }
         self.panel = None;
         self.interval_open = false;
+        self.cancel_pick(w, cx);
         self.hidden = true;
         self.tray_lost = None;
         tray::visible(w, false);
@@ -178,6 +179,7 @@ impl Atlas {
     /// the window alive: either it is hidden to the notification area, or the
     /// close-choice dialog is shown and waits for the user.
     pub(super) fn close_requested(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_pick(w, cx);
         if self.quitting {
             return true;
         }
@@ -736,6 +738,7 @@ impl Atlas {
     }
     pub(super) fn command(&mut self, cmd: Cmd, w: &mut Window, cx: &mut Context<Self>) {
         use Cmd::*;
+        self.cancel_pick(w, cx);
         match cmd {
             Nav(v) => {
                 self.settings_open = false;
@@ -829,6 +832,10 @@ impl Atlas {
             Settings => self.open_settings(w, cx),
             SettingsSection(section) => self.select_settings_section(section, w, cx),
             Set(change) => self.change_setting(change, w, cx),
+            TogglePicker => {
+                self.picker.expanded = !self.picker.expanded;
+                w.focus(&self.focus, cx);
+            }
             ApplyAccent => {
                 let raw = self.accent_input.read(cx).value().trim().to_string();
                 match accent::parse_hex(&raw) {

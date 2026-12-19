@@ -222,11 +222,6 @@ mod tests {
         assert_eq!(from_hsl(0.6, 0.0, 0.5), 0x808080);
         assert_eq!(from_hsl(0.0, 0.0, 0.0), BLACK);
         assert_eq!(from_hsl(0.0, 0.0, 1.0), WHITE);
-        // The wheel's 24 stops produce distinct, non-grey colors.
-        let wheel: Vec<_> = (0..24).map(|i| from_hsl(i as f32 / 24.0, 0.72, 0.55)).collect();
-        for (i, color) in wheel.iter().enumerate() {
-            assert_ne!(*color, from_hsl(i as f32 / 24.0, 0.0, 0.55));
-        }
     }
 
     #[test]

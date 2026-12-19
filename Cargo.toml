@@ -8,6 +8,7 @@ description = "RAM Atlas - Windows physical memory inspector"
 
 [dependencies]
 gpui-kit = "=0.12.0"
+image = { version = "0.25", default-features = false }
 raw-window-handle = "0.6"
 rfd = { version = "=0.15.4", default-features = false }
 serde = {version="1", features=["derive","rc"]}
