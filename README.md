@@ -252,7 +252,7 @@ Remove-Item Env:ATLAS_PREVIEW
 
 </details>
 
-## 设计参考
+## 设计参考与鸣谢
 
 内存分析视图参考 [RAMMap](https://learn.microsoft.com/en-us/sysinternals/downloads/rammap)，清理选项参考 [Mem Reduct](https://github.com/henrypp/memreduct)。界面布局与设置页结构（分类栏、搜索、分组卡片）借鉴 [Argus](https://github.com/Ray-lea/Argus)，使用 [GPUI Kit](https://gpui-kit.com) 绘制表格、图表与控件，并通过其 motion tokens 统一动效；内存数据由 Windows API 获取，主题颜色可跟随 Windows 强调色（`GetSysColor`）或自定义，系统托盘与全局快捷键由 Windows Shell / `RegisterHotKey` 管理。
 
