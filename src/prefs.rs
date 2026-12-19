@@ -10,6 +10,7 @@ use crate::accent;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
@@ -416,15 +417,43 @@ pub fn load() -> Result<Prefs, String> {
     load_from(&config_path())
 }
 
-pub fn load_from(path: &Path) -> Result<Prefs, String> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Prefs::default()),
+fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("无法读取设置文件：{e}")),
     };
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)
+        .map_err(|e| format!("无法读取设置文件：{e}"))?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("设置文件过大，已使用默认设置".into());
+        return Err("设置文件过大（上限 1 MiB），已保留原文件".into());
     }
+    Ok(Some(bytes))
+}
+
+// Read the envelope before decoding fields that may have changed in a newer version.
+fn check_version(bytes: &[u8]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        version: u64,
+    }
+    if let Ok(header) = serde_json::from_slice::<Envelope>(bytes)
+        && !(1..=u64::from(CONFIG_VERSION)).contains(&header.version)
+    {
+        return Err(format!(
+            "设置文件版本 {} 不受支持。已保留原文件，更改仅本次有效。可恢复默认设置并备份原文件。",
+            header.version
+        ));
+    }
+    Ok(())
+}
+
+pub fn load_from(path: &Path) -> Result<Prefs, String> {
+    let Some(bytes) = read_config(path)? else {
+        return Ok(Prefs::default());
+    };
+    check_version(&bytes)?;
     let file: ConfigFile = match serde_json::from_slice(&bytes) {
         Ok(file) => file,
         Err(e) => {
@@ -436,12 +465,6 @@ pub fn load_from(path: &Path) -> Result<Prefs, String> {
             return Err(format!("设置文件无法解析，已使用默认设置（{backup_note}）：{e}"));
         }
     };
-    if file.version == 0 || file.version > CONFIG_VERSION {
-        return Err(format!(
-            "设置文件版本 {} 不受支持（当前版本 {}），已使用默认设置",
-            file.version, CONFIG_VERSION
-        ));
-    }
     let mut prefs = file.settings;
     prefs.sanitize();
     Ok(prefs)
@@ -452,6 +475,26 @@ pub fn save(prefs: &Prefs) -> Result<(), String> {
 }
 
 pub fn save_to(path: &Path, prefs: &Prefs) -> Result<(), String> {
+    if let Some(bytes) = read_config(path)? {
+        check_version(&bytes)?;
+        // Do not overwrite a corrupt file if the startup backup failed.
+        serde_json::from_slice::<ConfigFile>(&bytes)
+            .map_err(|_| "原配置无法解析，已停止自动保存。请先备份或恢复默认设置。".to_owned())?;
+    }
+    write_prefs(path, prefs)
+}
+
+pub fn reset_file(path: &Path) -> Result<(), String> {
+    if path.try_exists().map_err(|e| e.to_string())? {
+        let backup = path.with_extension(format!("backup-{}.json", crate::snapshot::now()));
+        let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
+        crate::snapshot::atomic_write(&backup, |out| io::copy(&mut input, out).map(|_| ()))
+            .map_err(|e| format!("无法备份原配置，已取消重置：{e}"))?;
+    }
+    write_prefs(path, &Prefs::default())
+}
+
+fn write_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
     let mut clean = prefs.clone();
     clean.auto_start = false;
     clean.sanitize();
@@ -481,10 +524,7 @@ pub fn export(prefs: &Prefs, path: &Path) -> Result<(), String> {
 }
 
 pub fn import(path: &Path) -> Result<Prefs, String> {
-    let bytes = fs::read(path).map_err(|e| format!("无法读取设置文件：{e}"))?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("设置文件过大（上限 1 MiB）".into());
-    }
+    let bytes = read_config(path)?.ok_or("设置文件不存在")?;
     let file: ConfigFile =
         serde_json::from_slice(&bytes).map_err(|e| format!("无法解析设置文件：{e}"))?;
     if file.version == 0 || file.version > CONFIG_VERSION {
@@ -866,6 +906,22 @@ mod tests {
         fs::write(&path, vec![b' '; (MAX_CONFIG_BYTES + 1) as usize]).unwrap();
         assert!(load_from(&path).unwrap_err().contains("过大"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn future_config_survives_autosave_until_explicit_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = br#"{"version":99,"settings":{"theme":"future"}}"#;
+        fs::write(&path, original).unwrap();
+        assert!(load_from(&path).unwrap_err().contains("不受支持"));
+        assert!(save_to(&path, &Prefs::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        reset_file(&path).unwrap();
+        assert!(load_from(&path).is_ok());
+        assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|e|
+            e.path() != path && fs::read(e.path()).unwrap() == original
+        ));
     }
 
     #[test]

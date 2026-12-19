@@ -40,6 +40,9 @@ pub struct FileScan {
 pub struct FileRow {
     pub path: String,
     pub mapped: u64,
+    /// Committed bytes for which residency is unknown.
+    #[serde(default)]
+    pub unknown: u64,
     pub resident: u64,
     pub shared: u64,
     pub processes: Vec<Mapping>,
@@ -50,6 +53,9 @@ pub struct Mapping {
     pub pid: u32,
     pub name: String,
     pub mapped: u64,
+    /// Committed bytes for which residency is unknown.
+    #[serde(default)]
+    pub unknown: u64,
     pub resident: u64,
     pub shared: u64,
     pub views: u32,
@@ -174,12 +180,20 @@ struct Scanner {
 struct View {
     path: String,
     mapped: u64,
+    unknown: u64,
     resident: u64,
     shared: u64,
     image: bool,
 }
 
 impl View {
+    fn add_region(&mut self, bytes: u64, known: u64, resident: u64, shared: u64) {
+        self.mapped += bytes;
+        self.unknown += bytes - known;
+        self.resident += resident;
+        self.shared += shared;
+    }
+
     fn record(self, rows: &mut HashMap<String, FileRow>, pid: u32, name: &str) {
         if self.mapped == 0 {
             return;
@@ -201,9 +215,11 @@ impl View {
         entry.image |= self.image;
         entry.views += 1;
         entry.mapped += self.mapped;
+        entry.unknown += self.unknown;
         entry.resident += self.resident;
         entry.shared += self.shared;
         row.mapped += self.mapped;
+        row.unknown += self.unknown;
         row.resident += self.resident;
         row.shared += self.shared;
     }
@@ -289,18 +305,12 @@ impl Scanner {
             }
             let Some(current) = &mut view else { continue };
             let count = region.RegionSize / self.page;
-            if count as u64 > budget {
-                complete = false;
-                continue;
-            }
-            budget -= count as u64;
-            let Some((resident, shared)) = self.residency(handle, start, count) else {
-                complete = false;
-                continue;
-            };
-            current.mapped += region.RegionSize as u64;
-            current.resident += resident;
-            current.shared += shared;
+            let query = (count as u64).min(budget);
+            budget -= query;
+            let (known, resident, shared) = self.residency(handle, start, query as usize);
+            let bytes = region.RegionSize as u64;
+            complete &= known == bytes;
+            current.add_region(bytes, known, resident, shared);
         }
         if let Some(last) = view {
             last.record(&mut self.rows, pid, &name);
@@ -315,7 +325,8 @@ impl Scanner {
         handle: HANDLE,
         mut addr: usize,
         mut count: usize,
-    ) -> Option<(u64, u64)> {
+    ) -> (u64, u64, u64) {
+        let mut known = 0;
         let (mut valid, mut shareable) = (0, 0);
         while count != 0 {
             let len = count.min(self.pages.len());
@@ -329,18 +340,19 @@ impl Scanner {
             let ok = unsafe {
                 K32QueryWorkingSetEx(handle, pages.as_mut_ptr().cast(), size_of_val(pages) as u32)
             };
+            count -= len;
             if ok == 0 {
-                return None;
+                continue;
             }
+            known += len as u64 * self.page as u64;
             for item in pages {
                 // SAFETY: the query succeeded and the Flags member spans the union.
                 let flags = unsafe { item.VirtualAttributes.Flags };
                 valid += (flags & 1) as u64;
                 shareable += u64::from(flags & 0x8001 == 0x8001);
             }
-            count -= len;
         }
-        Some((valid * self.page as u64, shareable * self.page as u64))
+        (known, valid * self.page as u64, shareable * self.page as u64)
     }
 }
 
@@ -360,12 +372,26 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_batches_preserve_mapping_and_known_bytes() {
+        let mut rows = HashMap::new();
+        for (pid, known) in [(1, 4096), (2, 0)] {
+            let mut view = View { path: "a.dll".into(), ..Default::default() };
+            view.add_region(8192, known, known, 0);
+            view.record(&mut rows, pid, "a.exe");
+        }
+        let row = &rows["a.dll"];
+        assert_eq!((row.mapped, row.unknown, row.resident), (16384, 12288, 4096));
+        assert_eq!(row.processes[1].unknown, row.processes[1].mapped);
+    }
+
+    #[test]
     fn aggregates_views_separately_by_process() {
         let mut rows = HashMap::new();
         for (pid, image) in [(7, false), (7, true), (9, false)] {
             View {
                 path: "same.dll".into(),
                 mapped: 12288,
+                unknown: 0,
                 resident: 8192,
                 shared: 4096,
                 image,

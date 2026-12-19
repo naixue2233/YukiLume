@@ -208,18 +208,19 @@ impl Atlas {
         cx.notify();
     }
 
-    pub(super) fn save_prefs(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_prefs(&mut self, _cx: &mut Context<Self>) -> bool {
         if self.headless {
-            return;
+            return true;
         }
         match prefs::save(&self.prefs) {
             Ok(()) => self.settings_error = None,
             Err(e) => {
                 self.settings_error = Some(e.clone());
                 self.note(format!("设置未能保存：{e}"));
+                return false;
             }
         }
-        let _ = cx;
+        true
     }
 
     pub(super) fn change_setting(
@@ -282,8 +283,9 @@ impl Atlas {
             }
             Change::StartView(view) => {
                 self.prefs.start_view = view;
-                self.save_prefs(cx);
-                self.note("启动页面将在下次启动时生效");
+                if self.save_prefs(cx) {
+                    self.note("启动页面将在下次启动时生效");
+                }
             }
             Change::Interval(seconds) => {
                 if prefs::INTERVALS.contains(&seconds) {
@@ -307,7 +309,6 @@ impl Atlas {
                 match prefs::set_auto_start(enabled) {
                     Ok(()) => {
                         self.prefs.auto_start = enabled;
-                        self.save_prefs(cx);
                     }
                     Err(e) => {
                         self.note(e);
@@ -346,31 +347,41 @@ impl Atlas {
     pub(super) fn apply_import(&mut self, mut imported: Prefs, w: &mut Window, cx: &mut Context<Self>) {
         imported.auto_start = self.prefs.auto_start;
         imported.sanitize();
+        if !self.headless && let Err(e) = prefs::save(&imported) {
+            self.settings_error = Some(e.clone());
+            self.note(format!("导入未生效：{e}"));
+            cx.notify();
+            return;
+        }
+        self.settings_error = None;
         self.prefs = imported;
         self.settings_confirm = None;
         self.accent_error = None;
         self.sync_accent_input(w, cx);
         self.apply_live(w, cx);
-        self.save_prefs(cx);
-        self.note("已导入设置；启动页面将在下次启动时生效");
+        self.note("已导入设置，启动页面将在下次启动时生效");
         cx.notify();
     }
 
     pub(super) fn reset_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let mut defaults = Prefs::default();
-        defaults.auto_start = false;
-        if !self.headless {
-            if let Err(e) = prefs::set_auto_start(false) {
-                self.note(format!("无法移除开机启动项：{e}"));
-            }
-        }
-        self.prefs = defaults;
         self.settings_confirm = None;
+        if !self.headless && let Err(e) = prefs::reset_file(&prefs::config_path()) {
+            self.settings_error = Some(e.clone());
+            self.note(format!("未能重置设置：{e}"));
+            cx.notify();
+            return;
+        }
+        self.settings_error = None;
+        self.prefs = Prefs::default();
+        if !self.headless && let Err(e) = prefs::set_auto_start(false) {
+            self.prefs.auto_start = prefs::auto_start_enabled();
+            self.note(format!("偏好已重置，无法移除开机启动项：{e}"));
+        } else {
+            self.note("已恢复默认设置");
+        }
         self.accent_error = None;
         self.sync_accent_input(w, cx);
         self.apply_live(w, cx);
-        self.save_prefs(cx);
-        self.note("已恢复默认设置");
         cx.notify();
     }
 
@@ -381,7 +392,10 @@ impl Atlas {
             cx.notify();
             return;
         }
-        self.save_prefs(cx);
+        if !self.save_prefs(cx) {
+            cx.notify();
+            return;
+        }
         match prefs::relaunch_elevated() {
             Ok(()) => {
                 self.quitting = true;
@@ -1635,7 +1649,7 @@ impl Atlas {
                 Some(
                     div().w(px(340.)).flex_none().child(self.confirm_row(
                         p,
-                        "将把全部设置恢复为默认值，并移除开机启动项。当前定时清理、快照和打开的只读快照不会改变。",
+                        "将备份原配置、恢复默认设置并移除开机启动项。当前定时清理、快照和打开的只读快照不会改变。",
                         "恢复默认",
                         Cmd::ResetSettings,
                         cx,

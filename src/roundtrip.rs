@@ -93,7 +93,8 @@ fn live_capture() {
             assert_eq!(order.len(), n, "{view:?}");
         }
         let metric = |index: usize| match table.rows[index][column] {
-            Cell::Bytes(n) | Cell::Count(n) => n,
+            Cell::Bytes(n) | Cell::LowerBound(n) | Cell::Count(n) => n,
+            Cell::Unknown => 0,
             _ => panic!("unexpected sort column for {view:?}"),
         };
         assert!(

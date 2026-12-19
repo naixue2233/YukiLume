@@ -668,8 +668,8 @@ impl Atlas {
         } else {
             let hint = match self.view {
                 View::Ranges => "双击范围，跳转至该段的第一个物理页。",
-                View::Files => "双击文件查看映射明细。共享页可能在多个进程中重复计入。",
-                View::Details => "按进程列出文件映射，共享页可能重复计入。",
+                View::Files => "双击查看映射明细。≥ 表示已知下限，共享页可能重复计入。",
+                View::Details => "≥ 表示驻留查询不完整，未知值留空导出。共享页可能重复计入。",
                 View::Priority => {
                     "P0 优先级最低，P7 最高。累计再利用表示从备用列表回收过的内存总量。"
                 }

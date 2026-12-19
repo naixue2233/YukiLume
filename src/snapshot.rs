@@ -27,6 +27,9 @@ pub struct Snapshot {
     pub history: Vec<(u64, u64)>,
     #[serde(default)]
     pub trends: Vec<(u64, [u64; 5])>,
+    // Older v1 captures have no gap information. Preserve their measured zeroes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standby_gaps: Vec<u64>,
     pub physical: Option<Arc<Timed<Physical>>>,
     pub files: Option<Arc<Timed<FileScan>>>,
 }
@@ -102,13 +105,19 @@ impl Snapshot {
             self.history.remove(0);
         }
         if self.trends.last().is_some_and(|e| e.0 > s.timestamp_ms) {
-            self.trends.clear()
+            self.trends.clear();
+            self.standby_gaps.clear();
         }
         self.trends
             .retain(|e| s.timestamp_ms.saturating_sub(e.0) <= 60_000);
         self.trends.push((s.timestamp_ms, metrics(&s)));
         if self.trends.len() > 128 {
             self.trends.remove(0);
+        }
+        let earliest = self.trends[0].0;
+        self.standby_gaps.retain(|&t| t >= earliest && t != s.timestamp_ms);
+        if s.lists.is_none() {
+            self.standby_gaps.push(s.timestamp_ms);
         }
         self.system = Arc::new(s);
     }
@@ -155,6 +164,9 @@ impl Snapshot {
             || s.available > s.total
             || snap.history.len() > 256
             || snap.trends.len() > 128
+            || snap.standby_gaps.len() > 128
+            || !snap.standby_gaps.windows(2).all(|w| w[0] < w[1])
+            || !snap.trends.windows(2).all(|w| w[0].0 <= w[1].0)
             || !snap.history.windows(2).all(|w| w[0].0 <= w[1].0)
         {
             return Err(invalid());
@@ -169,11 +181,12 @@ impl Snapshot {
                     expanded.saturating_add(file.path.len().saturating_mul(file.processes.len()));
                 if expanded > 128 << 20
                     || file.shared > file.resident
-                    || file.resident > file.mapped
+                    || file.unknown > file.mapped
+                    || file.resident > file.mapped - file.unknown
                     || file
                         .processes
                         .iter()
-                        .any(|m| m.shared > m.resident || m.resident > m.mapped)
+                        .any(|m| m.shared > m.resident || m.unknown > m.mapped || m.resident > m.mapped - m.unknown)
                 {
                     return Err(invalid());
                 }

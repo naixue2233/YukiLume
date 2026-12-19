@@ -2,6 +2,7 @@
 name = "ramatlas"
 version = "0.3.2"
 edition = "2024"
+license = "MIT"
 rust-version = "1.100"
 description = "RAM Atlas - Windows physical memory inspector"
 

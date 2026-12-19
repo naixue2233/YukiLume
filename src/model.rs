@@ -174,6 +174,8 @@ pub fn number(n: u64) -> String {
 pub enum Cell {
     Text(Arc<str>),
     Bytes(u64),
+    LowerBound(u64),
+    Unknown,
     Count(u64),
     Address(u64),
     Ratio(f32),
@@ -182,6 +184,15 @@ pub enum Cell {
 }
 use Cell::*;
 impl Cell {
+    fn measured(value: u64, mapped: u64, unknown: u64) -> Self {
+        if unknown == 0 {
+            Bytes(value)
+        } else if unknown == mapped {
+            Unknown
+        } else {
+            LowerBound(value)
+        }
+    }
     fn text(s: &str) -> Self {
         Text(s.into())
     }
@@ -189,6 +200,8 @@ impl Cell {
         match self {
             Text(s) => s.to_string(),
             Bytes(n) => size(*n),
+            LowerBound(n) => format!("≥ {}", size(*n)),
+            Unknown => "未知".into(),
             Count(n) => number(*n),
             Address(a) => format!("0x{a:010X}"),
             Ratio(r) => format!("{:.1}%", r * 100.),
@@ -208,7 +221,8 @@ impl Cell {
     }
     pub fn raw(&self) -> String {
         match self {
-            Bytes(n) | Count(n) => n.to_string(),
+            Bytes(n) | LowerBound(n) | Count(n) => n.to_string(),
+            Unknown => String::new(),
             Change(n) => n.to_string(),
             Missing => String::new(),
             _ => self.display(),
@@ -217,9 +231,12 @@ impl Cell {
     fn cmp(&self, b: &Self) -> Ordering {
         match (self, b) {
             (Text(a), Text(b)) => a.cmp(b),
-            (Bytes(a), Bytes(b)) | (Count(a), Count(b)) | (Address(a), Address(b)) => a.cmp(b),
+            (Bytes(a) | LowerBound(a), Bytes(b) | LowerBound(b)) | (Count(a), Count(b)) | (Address(a), Address(b)) => a.cmp(b),
             (Ratio(a), Ratio(b)) => a.total_cmp(b),
             (Change(a), Change(b)) => a.cmp(b),
+            (Unknown, Unknown) => Ordering::Equal,
+            (Unknown, _) => Ordering::Less,
+            (_, Unknown) => Ordering::Greater,
             (Missing, Missing) => Ordering::Equal,
             (Missing, _) => Ordering::Less,
             (_, Missing) => Ordering::Greater,
@@ -434,6 +451,7 @@ impl Table {
                         ("已提交映射", 125.),
                         ("可共享驻留", 125.),
                         ("进程数", 94.),
+                        ("未查询驻留", 126.),
                         ("路径", 460.),
                     ];
                     for f in &scan.data.files {
@@ -441,10 +459,11 @@ impl Table {
                         t.push(
                             vec![
                                 text(name),
-                                Bytes(f.resident),
+                                Cell::measured(f.resident, f.mapped, f.unknown),
                                 Bytes(f.mapped),
-                                Bytes(f.shared),
+                                Cell::measured(f.shared, f.mapped, f.unknown),
                                 Count(f.processes.len() as u64),
+                                Bytes(f.unknown),
                                 text(&f.path),
                             ],
                             f.path.clone(),
@@ -460,6 +479,7 @@ impl Table {
                         ("可共享驻留", 120.),
                         ("视图数", 86.),
                         ("类型", 80.),
+                        ("未查询驻留", 126.),
                         ("路径", 448.),
                     ];
                     for f in &scan.data.files {
@@ -471,11 +491,12 @@ impl Table {
                                     name.clone(),
                                     text(&m.name),
                                     Count(m.pid as u64),
-                                    Bytes(m.resident),
+                                    Cell::measured(m.resident, m.mapped, m.unknown),
                                     Bytes(m.mapped),
-                                    Bytes(m.shared),
+                                    Cell::measured(m.shared, m.mapped, m.unknown),
                                     Count(m.views as u64),
                                     text(if m.image { "映像" } else { "数据" }),
+                                    Bytes(m.unknown),
                                     path.clone(),
                                 ],
                                 format!("{} {} {}", f.path, m.name, m.pid),
@@ -517,7 +538,7 @@ impl Table {
                     .rows
                     .iter()
                     .take(64)
-                    .any(|r| matches!(r[i], Bytes(_) | Change(_)))
+                    .any(|r| matches!(r[i], Bytes(_) | LowerBound(_) | Unknown | Change(_)))
                     || *name == "工作集变化"
                 {
                     " (B)"
@@ -582,6 +603,14 @@ mod tests {
         assert!(matches!(t.rows[1][3], Missing));
         assert!(matches!(t.rows[0][3], Change(3)));
     }
+    #[test]
+    fn measured_bytes_distinguish_unknown_partial_and_zero() {
+        assert_eq!(Cell::measured(0, 8192, 8192).raw(), "");
+        assert_eq!(Cell::measured(0, 8192, 0).raw(), "0");
+        assert_eq!(Cell::measured(4096, 8192, 4096).raw(), "4096");
+        assert!(Cell::measured(4096, 8192, 4096).display().starts_with('≥'));
+    }
+
     #[test]
     fn csv_is_safe() {
         let mut v = vec![];

@@ -76,7 +76,7 @@ fn track(ratio: f32, color: Rgba, colors: Colors) -> Div {
 }
 
 /// Points are normalized from left to right and from the bottom to the top.
-fn plot(samples: Vec<(f32, f32)>, color: Rgba, grid: Option<Rgba>) -> impl IntoElement {
+fn plot(segments: Vec<Vec<(f32, f32)>>, color: Rgba, grid: Option<Rgba>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, window, _| {
@@ -100,38 +100,40 @@ fn plot(samples: Vec<(f32, f32)>, color: Rgba, grid: Option<Rgba>) -> impl IntoE
                     ));
                 }
             }
-            let mut path = PathBuilder::stroke(px(if grid.is_some() { 2. } else { 1.6 }));
-            let mut area = PathBuilder::fill();
-            let mut last = None;
-            for (x, y) in samples {
-                let p = point(left + width * x, base - height * y);
-                if last.is_none() {
-                    area.move_to(point(p.x, base));
-                    path.move_to(p);
-                } else {
-                    path.line_to(p);
+            for samples in segments {
+                let mut path = PathBuilder::stroke(px(if grid.is_some() { 2. } else { 1.6 }));
+                let mut area = PathBuilder::fill();
+                let mut last = None;
+                for (x, y) in samples {
+                    let p = point(left + width * x, base - height * y);
+                    if last.is_none() {
+                        area.move_to(point(p.x, base));
+                        path.move_to(p);
+                    } else {
+                        path.line_to(p);
+                    }
+                    area.line_to(p);
+                    last = Some(p);
                 }
-                area.line_to(p);
-                last = Some(p);
+                let Some(end) = last else { continue };
+                area.line_to(point(end.x, base));
+                area.close();
+                if let Ok(area) = area.build() {
+                    window.paint_path(
+                        area,
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(color.opacity(0.26), 0.),
+                            linear_color_stop(color.opacity(0.02), 1.),
+                        ),
+                    );
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+                let marker = Bounds::new(end - point(px(2.7), px(2.7)), size(px(5.4), px(5.4)));
+                window.paint_quad(fill(marker, color).corner_radii(px(3.)));
             }
-            let Some(end) = last else { return };
-            area.line_to(point(end.x, base));
-            area.close();
-            if let Ok(area) = area.build() {
-                window.paint_path(
-                    area,
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(color.opacity(0.26), 0.),
-                        linear_color_stop(color.opacity(0.02), 1.),
-                    ),
-                );
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-            let marker = Bounds::new(end - point(px(2.7), px(2.7)), size(px(5.4), px(5.4)));
-            window.paint_quad(fill(marker, color).corner_radii(px(3.)));
         },
     )
     .size_full()
@@ -141,28 +143,36 @@ fn age_position(now: u64, time: u64, span: u64) -> f32 {
     1. - fraction(now.saturating_sub(time), span)
 }
 
-fn spark_points(s: &Snapshot, metric: usize) -> Vec<(f32, f32)> {
+fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
     let Some(&(first, _)) = s.trends.first() else {
         return vec![];
     };
     let now = s.system.timestamp_ms;
     let span = now.saturating_sub(first).clamp(4_000, 60_000);
-    let (lo, hi) = s.trends.iter().fold((u64::MAX, 0), |(lo, hi), (_, v)| {
-        (lo.min(v[metric]), hi.max(v[metric]))
-    });
-    // Prevent a few pages of noise from appearing as a full-scale movement.
+    let missing = |t| metric == 3 && s.standby_gaps.binary_search(&t).is_ok();
+    let (lo, hi) = s.trends.iter().filter(|(t, _)| !missing(*t))
+        .fold((u64::MAX, 0), |(lo, hi), (_, v)| (lo.min(v[metric]), hi.max(v[metric])));
+    if lo > hi {
+        return vec![];
+    }
     let pad = ((hi - lo) / 6).max(16 * 1024 * 1024);
     let floor = lo.saturating_sub(pad);
     let range = hi.saturating_add(pad) - floor;
-    s.trends
-        .iter()
-        .map(|(t, v)| {
-            (
-                age_position(now, *t, span),
-                fraction(v[metric] - floor, range),
-            )
-        })
-        .collect()
+    let mut segments = Vec::new();
+    let mut line = Vec::new();
+    for &(t, v) in &s.trends {
+        if missing(t) {
+            if !line.is_empty() {
+                segments.push(std::mem::take(&mut line));
+            }
+        } else {
+            line.push((age_position(now, t, span), fraction(v[metric] - floor, range)));
+        }
+    }
+    if !line.is_empty() {
+        segments.push(line);
+    }
+    segments
 }
 
 pub fn mini(s: &Snapshot, dark: bool) -> Div {
@@ -351,7 +361,7 @@ fn history_panel(s: &Snapshot, c: Colors) -> Div {
                     .flex_1()
                     .min_w_0()
                     .py(px(5.))
-                    .child(plot(pts, c.series[0], Some(c.border))),
+                    .child(plot(vec![pts], c.series[0], Some(c.border))),
             ),
         )
         .child(times)
@@ -494,6 +504,29 @@ mod tests {
     use crate::core::Sample;
 
     #[test]
+    fn missing_standby_breaks_only_its_own_series_and_survives_roundtrip() {
+        let mut s = Snapshot::default();
+        for t in 1..=4 {
+            s.update(Sample {
+                timestamp_ms: t,
+                total: 8192,
+                page_size: 4096,
+                lists: (t != 2).then(Default::default),
+                ..Default::default()
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gaps.ratlas");
+        s.save(&file).unwrap();
+        let saved = Snapshot::open(&file).unwrap();
+        let segments = spark_points(&saved, 3);
+        assert_eq!(segments.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(spark_points(&saved, 0)[0].len(), 4);
+        s.update(Sample { timestamp_ms: 90_000, lists: Some(Default::default()), ..Default::default() });
+        assert!(s.standby_gaps.is_empty());
+    }
+
+    #[test]
     fn axes_respect_sample_age_and_physical_limits() {
         let mut s = Snapshot::default();
         for (time, available) in [(1_000, 100), (2_000, 50), (3_000, 0)] {
@@ -516,7 +549,7 @@ mod tests {
         assert_eq!(history_span(&s), 120_000);
         let points = spark_points(&s, 0);
         assert_eq!(points.len(), 1);
-        assert_eq!(points[0].0, 1.);
-        assert!((0. ..=1.).contains(&points[0].1));
+        assert_eq!(points[0][0].0, 1.);
+        assert!((0. ..=1.).contains(&points[0][0].1));
     }
 }
