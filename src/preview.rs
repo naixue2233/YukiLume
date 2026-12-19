@@ -57,6 +57,86 @@ fn drag_color(w: &mut Window, cx: &mut App, entity: &Entity<Atlas>, from: (f32, 
     w.draw(cx).clear(cx);
 }
 
+// Deterministic demo data for shareable screenshots and stable click targets.
+fn sample_processes(a: &mut Atlas, w: &mut Window, cx: &mut Context<Atlas>) {
+    a.command(Cmd::ResetSettings, w, cx);
+    a.command(
+        Cmd::Set(prefs::Change::Theme(prefs::ThemePref::Light)),
+        w,
+        cx,
+    );
+    a.command(Cmd::Set(prefs::Change::AccentColor(0x346adf)), w, cx);
+    a.paused = true;
+    a.pending_sample = None;
+    a.snap = Snapshot::default();
+    a.recent = Default::default();
+    let m = 1_u64 << 20;
+    let names = [
+        "Studio.exe",
+        "Studio.exe",
+        "Studio.exe",
+        "Studio.exe",
+        "Editor.exe",
+        "Preview.exe",
+        "Indexer.exe",
+        "Indexer.exe",
+        "Indexer.exe",
+        "Renderer.exe",
+        "Dashboard.exe",
+        "Notes.exe",
+        "Sync.exe",
+        "Music.exe",
+        "Explorer.exe",
+        "Chat.exe",
+        "Calendar.exe",
+    ];
+    for i in 0..=60_u64 {
+        let wave = (18. * (i as f64 / 3.).sin() + 12. * (i as f64 / 1.7).cos() + 40.) as u64;
+        let mut sample = core::Sample {
+            timestamp_ms: 1_790_000_000_000 + i * 1000,
+            total: 16384 * m,
+            available: (8320 - i * 15 - wave) * m,
+            commit_limit: 24576 * m,
+            commit: (9856 + 15 * i + wave) * m,
+            cache: (4352 + wave * 2 + i) * m,
+            paged_pool: (460 + wave / 2) * m,
+            nonpaged_pool: (325 + i) * m,
+            lists: Some(core::PageLists {
+                standby: [(625 + wave - i / 2) * m; 8],
+                ..Default::default()
+            }),
+            process_count: names.len() as u32,
+            ..Default::default()
+        };
+        for (j, name) in names.iter().enumerate() {
+            let ws = [
+                1140, 603, 512, 226, 1118, 821, 355, 201, 148, 534, 436, 365, 315, 244, 208, 172,
+                120,
+            ][j] + if j == 0 { i * 7 + wave } else { wave / 3 };
+            let k = j as u32;
+            sample.processes.push(core::Process {
+                name: name.to_string(),
+                pid: 3024 + k * 312,
+                started: j as u64 + 1,
+                session: 1,
+                working_set: ws * m,
+                private_ws: ws * m * 7 / 9,
+                private_commit: (ws + 155) * m,
+                peak_ws: (ws + 60) * m,
+                threads: 24 + k + i as u32 / 15,
+                handles: 584 + k * 3 + i as u32,
+                faults: 43090 + k * 493,
+                ..Default::default()
+            });
+        }
+        a.snap.update(sample);
+        a.recent.push(a.snap.system.clone());
+    }
+    a.command(Cmd::Nav(View::Processes), w, cx);
+    a.command(Cmd::GroupProcesses, w, cx);
+    a.note("演示数据");
+}
+
 pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels>, cx: &mut App) {
     let dir = PathBuf::from(std::env::var_os("ATLAS_PREVIEW").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
@@ -265,6 +345,7 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "accent-collapsed.png",
             "accent-wheel-light.png",
             "accent-wheel-narrow.png",
+            "palette-library.png",
         ]
         .into_iter()
         .enumerate()
@@ -503,6 +584,23 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                             27 => {
                                 w.resize(size(px(448.), px(882.)));
                             }
+                            28 => {
+                                w.resize(size(px(1260.), px(802.)));
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::Favorite, w, cx);
+                                    assert_eq!(a.prefs.favorites, ["#4F8EF7"]);
+                                    let saved = swatches::PaletteFile::from_prefs(&a.prefs);
+                                    a.command(
+                                        Cmd::Set(prefs::Change::AccentColor(0x12ab79)),
+                                        w,
+                                        cx,
+                                    );
+                                    a.command(Cmd::Favorite, w, cx);
+                                    a.apply_palette(saved, w, cx);
+                                    assert_eq!(a.prefs.favorites.len(), 2);
+                                    assert_eq!(a.prefs.accent_color, "#4F8EF7");
+                                });
+                            }
                             _ => {}
                         }
                         w.draw(cx).clear(cx);
@@ -660,6 +758,69 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                 })
                 .unwrap();
         });
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    w.resize(size(px(1260.), px(802.)));
+                    entity.update(cx, |a, cx| sample_processes(a, w, cx));
+                })
+                .unwrap();
+        });
+        for (step, name) in [
+            "grouped",
+            "inspector",
+            "collapsed-nav",
+            "inspector-dark",
+            "inspector-small",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cx.background_executor()
+                .timer(Duration::from_millis(420))
+                .await;
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        let image = w.render_to_image().unwrap();
+                        eprintln!("{name}.png {:?}", image.dimensions());
+                        image.save(dir.join(format!("{name}.png"))).unwrap();
+                        match step {
+                            0 => {
+                                click(w, cx, 301., 299.);
+                                assert!(entity.read(cx).groups.open.contains("studio.exe"));
+                                click(w, cx, 310., 335.);
+                                let app = entity.read(cx);
+                                assert!(app.details);
+                                assert_eq!(app.selection, Some(0));
+                            }
+                            1 => {
+                                click(w, cx, 26., 70.);
+                                assert!(entity.read(cx).collapsed);
+                            }
+                            2 => {
+                                entity.update(cx, |a, cx| a.command(Cmd::Theme, w, cx));
+                            }
+                            3 => {
+                                w.resize(size(px(800.), px(514.)));
+                            }
+                            _ => {
+                                w.dispatch_event(
+                                    PlatformInput::KeyDown(KeyDownEvent {
+                                        keystroke: Keystroke::parse("escape").unwrap(),
+                                        is_held: false,
+                                        prefer_character_input: false,
+                                    }),
+                                    cx,
+                                );
+                                assert!(!entity.read(cx).details);
+                            }
+                        }
+                    })
+                    .unwrap();
+            });
+        }
         cx.update(|cx| {
             cx.quit();
         });

@@ -116,7 +116,9 @@ impl Atlas {
         let filled = matches!(cmd, CloseHide)
             || matches!(cmd, Review | Run | Live | Clean(false)
                 if self.panel.is_none() || matches!(cmd, Review | Run));
-        let active = matches!(cmd,Pin if self.pinned) || matches!(cmd,Base if self.base.is_some());
+        let active = matches!(cmd,GroupProcesses if self.prefs.group_processes)
+            || matches!(cmd,Pin if self.pinned)
+            || matches!(cmd,Base if self.base.is_some());
         let disabled = match cmd {
             Review | Run => !self.can_review(),
             Batch(-1) => self.batch == 0,
@@ -242,10 +244,11 @@ impl Atlas {
         cmd: Cmd,
         glyph: &'static str,
         name: &'static str,
-        narrow: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = colors(self.dark);
+        let narrow = width < 61.;
         let selected = match cmd {
             Nav(v) => !self.settings_open && self.view == v,
             Settings => self.settings_open,
@@ -273,16 +276,22 @@ impl Atlas {
             })
             .when(!selected, |d| d.hover(move |s| s.bg(p.hover)))
             .active(|s| s.opacity(0.75))
-            .child(row().w(px(43.)).justify_center().child(
-                icon(glyph, 16.).text_color(if selected { p.accent } else { p.ink })
-            ))
-            .when(!narrow, |d| d.child(text(name, 13.5, p.ink)))
+            .child(
+                row()
+                    .w(px(43.))
+                    .flex_none()
+                    .justify_center()
+                    .child(icon(glyph, 16.).text_color(if selected { p.accent } else { p.ink })),
+            )
+            .when(!narrow, |d| {
+                d.child(text(name, 13.5, p.ink).opacity(((width - 75.) / 111.).clamp(0., 1.)))
+            })
             .when(narrow, |d| {
                 d.tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
             })
             .on_click(cx.listener(move |a, _, w, cx| a.command(cmd, w, cx)))
     }
-    fn sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         use View::*;
         let p = colors(self.dark);
         let bar = || {
@@ -294,13 +303,14 @@ impl Atlas {
                 .flex_none()
         };
         let mut left = column()
-            .w(px(if narrow { 60. } else { 186. }))
+            .w_full()
+            .overflow_hidden()
             .flex_none()
             .h_full()
             .px(px(8.))
             .pb(px(9.))
             .gap(px(3.))
-            .child(self.nav_row("collapse", Collapse, "\u{e700}", "导航", true, cx));
+            .child(self.nav_row("collapse", Collapse, "\u{e700}", "导航", 60., cx));
         // The eight views share a single spring, including the space taken by
         // the two separators. Keep settings in its own bottom-aligned slot.
         let index = View::ALL.iter().position(|v| *v == self.view).unwrap_or_default();
@@ -326,7 +336,7 @@ impl Atlas {
             if v == Usage || v == Files {
                 items = items.child(bar());
             }
-            items = items.child(self.nav_row(id, Nav(v), glyph, v.title(), narrow, cx));
+            items = items.child(self.nav_row(id, Nav(v), glyph, v.title(), width, cx));
         }
         left = left.child(items).child(spacer());
         if self.live.is_none() {
@@ -339,11 +349,11 @@ impl Atlas {
                 } else {
                     "定时清理"
                 },
-                narrow,
+                width,
                 cx,
             ));
         }
-        left.child(self.nav_row("settings", Settings, "\u{e713}", "设置", narrow, cx))
+        left.child(self.nav_row("settings", Settings, "\u{e713}", "设置", width, cx))
     }
     fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
@@ -356,6 +366,14 @@ impl Atlas {
             .child(bold(self.view.title(), 20., p.ink))
             .child(spacer());
         if self.view == View::Processes {
+            bar = bar.child(self.btn(
+                "group-processes",
+                GroupProcesses,
+                "\u{e8a9}",
+                if wide { "分组" } else { "" },
+                "按同名进程分组 · 点击组行可展开 · 工作集含共享页",
+                cx,
+            ));
             bar = bar.child(self.btn(
                 "compare", Compare, "\u{e8c8}", if wide { "对比快照" } else { "" },
                 "选择两份快照对比进程  Ctrl+D", cx,
@@ -488,7 +506,7 @@ impl Atlas {
         {
             lines.push(format!("映射采集于 {}\n扫描 {} 个进程，跳过 {} 个，其中部分读取 {} 个。\n驻留值按进程视图汇总，共享页面可能重复计入。",local_time(f.at,true),f.data.scanned,f.data.skipped,f.data.partial));
         }
-        lines.push("双击行查看明细，右键复制整行。\nF5 刷新　Ctrl+F 搜索　Ctrl+S 保存快照　Ctrl+O 打开快照".to_owned());
+        lines.push("单击进程查看详情，单击组行展开，右键复制。\nF5 刷新　Ctrl+F 搜索　Ctrl+S 保存快照　Ctrl+O 打开快照".to_owned());
         lines.join("\n\n")
     }
     fn counter(&self) -> String {
@@ -731,7 +749,7 @@ impl Atlas {
         }
         bar
     }
-    fn small_view(&self, cx: &mut Context<Self>) -> Div {
+    fn small_view(&self, progress: f32, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let s = &self.snap.system;
         let mut card = column()
@@ -828,7 +846,7 @@ impl Atlas {
                     .child(self.btn("mini-settings", Settings, "\u{e713}", "", "设置", cx)),
             )
             .child(card)
-            .child(graphs::mini(&self.snap, self.dark))
+            .child(graphs::mini(&self.snap, self.dark, progress))
             .child(buttons)
             .child(
                 text(
@@ -890,6 +908,7 @@ impl Atlas {
             return;
         }
         let shortcut = match (e.keystroke.modifiers.control, key) {
+            (_, "escape") if self.details && self.selection.is_some() => CloseDetails,
             (_, "f5") => Refresh,
             (true, "s") => Save,
             (true, "o") => Open,
@@ -920,7 +939,41 @@ impl Render for Atlas {
         let p = colors(self.dark);
         let s = w.viewport_size();
         let mini = compact(s);
-        let narrow = self.collapsed || s.width < px(1040.);
+        let target = if self.collapsed || s.width < px(1040.) {
+            60.
+        } else {
+            186.
+        };
+        let nav_w = if s.width < px(1040.) {
+            60.
+        } else {
+            self.sidebar_motion
+                .as_ref()
+                .map_or(target, |a| a.width(target, w, cx))
+        };
+        if nav_w == target {
+            self.sidebar_motion = None;
+        }
+        let progress = if !self.settings_open
+            && !self.hidden
+            && !self.paused
+            && self.live.is_none()
+            && (mini
+                || self.view == View::Overview
+                || self.view == View::Processes
+                    && (self.prefs.ribbon == RibbonMode::Always
+                        || self.prefs.ribbon == RibbonMode::Auto
+                            && s.height >= px(500.)
+                            && s.width >= px(862.)))
+        {
+            self.chart_start
+                .map_or(1., |start| motion::phase(start, 280., w, cx))
+        } else {
+            1.
+        };
+        if progress >= 1. {
+            self.chart_start = None;
+        }
         let font = prefs::resolve_font(&self.prefs, &self.fonts).to_string();
         let mut root = column()
             .relative()
@@ -973,11 +1026,11 @@ impl Render for Atlas {
                 let nav = div()
                     .overflow_y_scrollbar()
                     .id("nav-scroll")
-                    .w(px(if narrow { 60. } else { 186. }))
+                    .w(px(nav_w))
                     .h_full()
                     .flex_none()
                     .child(
-                        self.sidebar(narrow, cx)
+                        self.sidebar(nav_w, cx)
                             .h((s.height - px(53.)).max(px(509.))),
                     );
                 root = root.child(
@@ -990,7 +1043,7 @@ impl Render for Atlas {
                 );
             }
         } else if mini {
-            root = root.child(self.small_view(cx));
+            root = root.child(self.small_view(progress, cx));
         } else {
             let frame = column()
                 .flex_1()
@@ -1016,9 +1069,15 @@ impl Render for Atlas {
                         .min_h_0()
                         .w_full()
                         .child(
-                            graphs::overview(&self.snap, self.dark, self.live.is_none().then_some(&self.recent), cx)
-                                .w((s.width - px(if narrow { 97. } else { 223. })).max(px(780.)))
-                                .h((s.height - px(151.)).max(px(480.))),
+                            graphs::overview(
+                                &self.snap,
+                                self.dark,
+                                progress,
+                                self.live.is_none().then_some(&self.recent),
+                                cx,
+                            )
+                            .w((s.width - px(nav_w + 37.)).max(px(780.)))
+                            .h((s.height - px(151.)).max(px(480.))),
                         ),
                 );
             } else {
@@ -1030,7 +1089,7 @@ impl Render for Atlas {
                     };
                     if show_ribbon {
                         content = content
-                            .child(graphs::ribbon(&self.snap, self.dark))
+                            .child(graphs::ribbon(&self.snap, self.dark, progress))
                             .child(div().h(px(12.)).flex_none());
                     } else if self.prefs.ribbon == RibbonMode::Auto {
                         let sys = &self.snap.system;
@@ -1065,7 +1124,28 @@ impl Render for Atlas {
                         p.muted,
                     )));
                 } else {
-                    content = content.child(self.grid(cx));
+                    let mut table = row()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_stretch()
+                        .child(self.grid(cx));
+                    if self.view == View::Processes
+                        && self.details
+                        && let Some(id) = self.selection
+                        && let Some(panel) = self.process_details(id, cx)
+                    {
+                        table = table.child(panel.with_animation(
+                            "detail-slide",
+                            motion::enter_animation(),
+                            |d, t| {
+                                d.relative()
+                                    .left(px(18. * (1. - t)))
+                                    .opacity(0.65 + 0.35 * t)
+                            },
+                        ));
+                    }
+                    content = content.child(table);
                 }
             }
             root = root.child(
@@ -1077,11 +1157,11 @@ impl Render for Atlas {
                         div()
                             .overflow_y_scrollbar()
                             .id("nav-scroll")
-                            .w(px(if narrow { 60. } else { 186. }))
+                            .w(px(nav_w))
                             .h_full()
                             .flex_none()
                             .child(
-                                self.sidebar(narrow, cx)
+                                self.sidebar(nav_w, cx)
                                     .h((s.height - px(53.)).max(px(509.))),
                             ),
                     )
@@ -1096,6 +1176,14 @@ impl Render for Atlas {
         }
         if let Some(panel) = self.panel {
             root = root.child(self.dialog(panel, s, cx));
+        }
+        if let Some(reveal) = &self.reveal {
+            let t = motion::phase(reveal.start, 360., w, cx);
+            if t < 1. {
+                root = root.child(reveal.layer(s, t, self.dark));
+            } else {
+                self.reveal = None;
+            }
         }
         root
     }

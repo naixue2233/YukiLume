@@ -221,6 +221,19 @@ impl Recent {
         }
     }
 
+    pub fn process_history(&self, key: (u32, u64)) -> Vec<(u64, &Process)> {
+        self.samples
+            .iter()
+            .filter_map(|sample| {
+                sample
+                    .processes
+                    .iter()
+                    .find(|p| (p.pid, p.started) == key)
+                    .map(|p| (sample.timestamp_ms, p))
+            })
+            .collect()
+    }
+
     pub fn find(&self, t: u64) -> Option<Arc<Sample>> {
         let index = self
             .samples

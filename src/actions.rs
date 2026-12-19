@@ -98,6 +98,11 @@ impl Atlas {
             paused: self.paused,
             timer: self.timer.remaining(),
             hotkey: self.prefs.hotkey,
+            percent: if self.prefs.tray_percent && self.live.is_none() && !self.paused {
+                native_icons::percentage(system.total, system.available)
+            } else {
+                None
+            },
             tip: tray::tooltip(
                 self.live.is_some(),
                 self.paused,
@@ -221,6 +226,12 @@ impl Atlas {
                 self.data
                     .filter_processes(&mut self.order, self.prefs.hide_system, self.filter);
         }
+        self.groups.refresh(
+            &self.data,
+            &self.order,
+            self.sort,
+            self.view == View::Processes && self.prefs.group_processes,
+        );
         if self.selection.is_some_and(|id| !self.order.contains(&id)) {
             self.selection = None;
         }
@@ -263,6 +274,14 @@ impl Atlas {
         match result {
             Ok(sample) => {
                 self.error = None;
+                let dt = sample
+                    .timestamp_ms
+                    .saturating_sub(self.snap.system.timestamp_ms);
+                self.chart_start = (!away
+                    && dt > 0
+                    && dt <= self.interval * 1000 + 1500
+                    && self.snap.system.timestamp_ms > 0)
+                    .then(Instant::now);
                 self.snap.update(sample);
                 self.recent.push(self.snap.system.clone());
                 if !self.view.files() && !self.view.physical() {
@@ -312,6 +331,11 @@ impl Atlas {
         cx: &mut Context<Self>,
     ) {
         self.selection = Some(id);
+        if self.view == View::Processes {
+            self.details = true;
+            w.focus(&self.focus, cx);
+            return;
+        }
         if !double {
             return;
         }
@@ -372,6 +396,7 @@ impl Atlas {
     fn navigate(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
         self.interval_open = false;
         self.view = view;
+        self.details = false;
         self.sort = if view == View::Processes {
             self.filter.sort()
         } else {
@@ -526,6 +551,8 @@ impl Atlas {
                 }
             }
             Ok(Output::Saved(p)) => self.note(format!("已保存到 {}", p.display())),
+            Ok(Output::PaletteSaved) => self.note("配色已导出"),
+            Ok(Output::PaletteRead(file)) => self.apply_palette(file, w, cx),
             Ok(Output::SettingsExported(p)) => {
                 self.note(format!("设置已导出到 {}", p.display()));
             }
@@ -555,6 +582,14 @@ impl Atlas {
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
+        if self.live.is_none()
+            && self.view == View::Processes
+            && !self.settings_open
+            && !self.hidden
+            && tray::shown(w)
+        {
+            self.app_icons.update(&self.snap.system, w, cx);
+        }
         let commands = self.tray.as_ref().map(Tray::take).unwrap_or_default();
         for action in commands {
             match action {
@@ -746,6 +781,15 @@ impl Atlas {
                 self.navigate(v, w, cx);
             }
             Collapse => {
+                let target = if self.collapsed { 60. } else { 186. };
+                let from = self
+                    .sidebar_motion
+                    .as_ref()
+                    .map_or(target, |a| a.width(target, w, cx));
+                self.sidebar_motion = Some(motion::Sidebar {
+                    from,
+                    start: Instant::now(),
+                });
                 self.collapsed = !self.collapsed;
                 self.prefs.sidebar_collapsed = self.collapsed;
                 self.save_prefs(cx);
@@ -836,6 +880,30 @@ impl Atlas {
                 self.picker.expanded = !self.picker.expanded;
                 w.focus(&self.focus, cx);
             }
+            Favorite => self.toggle_favorite(cx),
+            ExportPalette => {
+                let palette = swatches::PaletteFile::from_prefs(&self.prefs);
+                self.worker("正在导出配色", move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("RAM Atlas 配色", &["json"])
+                        .set_file_name("RAM-Atlas-colors.json")
+                        .save_file()
+                    else {
+                        return Ok(Output::Cancelled);
+                    };
+                    palette.save(&path)?;
+                    Ok(Output::PaletteSaved)
+                });
+            }
+            ImportPalette => self.worker("正在导入配色", move || {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("RAM Atlas 配色", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Output::Cancelled);
+                };
+                swatches::PaletteFile::read(&path).map(Output::PaletteRead)
+            }),
             ApplyAccent => {
                 let raw = self.accent_input.read(cx).value().trim().to_string();
                 match accent::parse_hex(&raw) {
@@ -925,6 +993,15 @@ impl Atlas {
                 if let Err(e) = prefs::open_url(link.url()) {
                     self.note(e);
                 }
+            }
+            CloseDetails => self.details = false,
+            GroupProcesses => {
+                self.prefs.group_processes = !self.prefs.group_processes;
+                self.selection = None;
+                self.details = false;
+                self.reorder();
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                self.save_prefs(cx);
             }
             Compare => self.compare_files(None),
             Filter(tab) if self.base.is_some() && self.view == View::Processes => {

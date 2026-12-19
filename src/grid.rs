@@ -1,6 +1,6 @@
 //! A shared scrolling plane keeps numeric headings aligned with the cells.
-//! Only the visible rows are materialized. The process badges use the system
-//! icon font so drawing the table never touches a process's executable.
+//! Only the visible rows are materialized. Live process icons are loaded off-thread.
+//! Unavailable and offline entries use a glyph.
 use super::Atlas;
 use crate::accent;
 use crate::model::{Cell, View, font_px, font_scale, number};
@@ -187,11 +187,19 @@ impl Atlas {
         }
         let rows = uniform_list(
             ("atlas-rows", view as usize),
-            self.order.len(),
+            self.groups
+                .visible
+                .as_ref()
+                .map_or(self.order.len(), Vec::len),
             cx.processor(move |atlas, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|pos| atlas.order.get(pos).copied())
-                    .map(|id| atlas.grid_row(id, colors, cx))
+                    .map(|pos| {
+                        let item = atlas.groups.visible.as_ref().map_or_else(
+                            || crate::insights::Item::Row(atlas.order[pos], false),
+                            |rows| rows[pos],
+                        );
+                        atlas.grid_row(item, colors, cx)
+                    })
                     .collect()
             }),
         )
@@ -274,7 +282,22 @@ impl Atlas {
             )
     }
 
-    fn grid_row(&self, id: usize, colors: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn grid_row(
+        &self,
+        item: crate::insights::Item,
+        colors: Colors,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use crate::insights::Item;
+        let (id, nested, group) = match item {
+            Item::Row(id, nested) => (id, nested, None),
+            Item::Header(i) => (
+                self.data.rows.len() + i,
+                false,
+                Some(&self.groups.headers[i]),
+            ),
+        };
+        let key = group.map(|g| g.key.clone());
         let view = self.view;
         let selected = self.selection == Some(id);
         let mut row = div()
@@ -287,18 +310,52 @@ impl Atlas {
             .text_color(colors.ink)
             .when(selected, |d| d.bg(colors.selection))
             .when(!selected, |d| d.hover(move |s| s.bg(colors.hover)))
+            .when(view == View::Processes, |d| d.cursor_pointer())
+            .when(group.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
             .on_click(cx.listener(move |atlas, event: &ClickEvent, w, cx| {
-                atlas.select_row(id, event.click_count() == 2, w, cx);
+                if let Some(key) = &key {
+                    if event.click_count() == 1 {
+                        if atlas.groups.open.contains(key)
+                            && let Some(id) = atlas.selection
+                            && atlas
+                                .groups
+                                .headers
+                                .iter()
+                                .any(|g| &g.key == key && g.ids.contains(&id))
+                        {
+                            atlas.details = false;
+                            atlas.selection = None;
+                        }
+                        atlas.groups.toggle(key);
+                        atlas.reorder();
+                    }
+                } else {
+                    atlas.select_row(id, event.click_count() == 2, w, cx);
+                }
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |atlas, _, _, cx| {
-                    atlas.copy_row(id, cx);
+                    if let Some(g) = id
+                        .checked_sub(atlas.data.rows.len())
+                        .and_then(|i| atlas.groups.headers.get(i))
+                    {
+                        let text = g
+                            .cells
+                            .iter()
+                            .map(Cell::display)
+                            .collect::<Vec<_>>()
+                            .join("\t");
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        atlas.note("已复制分组汇总");
+                    } else {
+                        atlas.copy_row(id, cx);
+                    }
                     cx.notify();
                 }),
             );
-        let record = &self.data.rows[id];
+        let record = group.map_or_else(|| &self.data.rows[id], |g| &g.cells);
         for (i, (&(name, w), cell)) in self.data.headers.iter().zip(record).enumerate() {
             let left = left_aligned(i, Some(cell));
             let label = if name == "PID" {
@@ -308,8 +365,26 @@ impl Atlas {
             };
             let mut part = column(view, i, name, w)
                 .when(!left, |d| d.justify_end())
+                .when(i == 0 && nested, |d| d.pl(px(34.)))
+                .when(i == 0 && group.is_some(), |d| {
+                    let g = group.unwrap();
+                    let glyph = if self.groups.open.contains(&g.key) {
+                        "\u{e70d}"
+                    } else {
+                        "\u{e76c}"
+                    };
+                    d.child(symbol(glyph, colors.muted, 11.).mr(px(7.)))
+                })
                 .when(i == 0 && (view == View::Processes || view.files()), |d| {
-                    d.child(badge(&label, view, colors))
+                    let first = group.map_or(id, |g| g.ids[0]);
+                    if view == View::Processes
+                        && self.live.is_none()
+                        && let Some(image) = self.app_icons.get(self.data.processes[first].key)
+                    {
+                        d.child(img(image).size(px(21.)).mr(px(8.)).flex_none())
+                    } else {
+                        d.child(badge(&label, view, colors))
+                    }
                 });
             match cell {
                 Cell::Change(delta) if *delta > 0 => part = part.text_color(colors.increase),
@@ -350,7 +425,21 @@ impl Atlas {
                 .truncate()
                 .when(!left, |d| d.text_right())
                 .child(label);
-            let part = part.child(text);
+            let mut part = part.child(text);
+            if i == 0
+                && let Some(g) = group
+            {
+                part = part.child(
+                    div()
+                        .ml(px(5.))
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .text_size(font_px(11.))
+                        .text_color(colors.accent)
+                        .bg(colors.selection)
+                        .child(g.ids.len().to_string()),
+                );
+            }
             row = if let Some(tip) = tip {
                 row.child(part.id(("atlas-cell", i)).tooltip(move |window, cx| {
                     Tooltip::new(tip.clone()).max_w(px(620.)).build(window, cx)

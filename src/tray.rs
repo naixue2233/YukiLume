@@ -227,6 +227,7 @@ pub struct TrayStatus {
     pub timer: Option<u64>,
     pub hotkey: Hotkey,
     pub tip: String,
+    pub percent: Option<u8>,
 }
 
 impl Default for TrayStatus {
@@ -240,6 +241,7 @@ impl Default for TrayStatus {
             timer: None,
             hotkey: Hotkey::Off,
             tip: TIP.into(),
+            percent: None,
         }
     }
 }
@@ -341,8 +343,7 @@ pub fn tooltip(offline: bool, paused: bool, total: u64, available: u64) -> Strin
     if total == 0 {
         return TIP.into();
     }
-    let used = total.saturating_sub(available);
-    let percent = crate::model::fraction(used, total) * 100.;
+    let percent = crate::native_icons::percentage(total, available).unwrap_or_default();
     let free = crate::model::size(available);
     if offline {
         format!("RAM Atlas · 只读快照 · 已用 {percent:.0}% · 可用 {free}")
@@ -367,6 +368,7 @@ struct Host {
     actions: Actions,
     state: State,
     icon: RefCell<NOTIFYICONDATAW>,
+    meter: RefCell<Option<(u8, crate::native_icons::OwnedIcon)>>,
     installed: Arc<AtomicBool>,
     hotkey: Cell<Option<Hotkey>>,
     hotkey_state: Arc<AtomicU8>,
@@ -392,6 +394,7 @@ impl Host {
             let mut stored = self.icon.borrow_mut();
             if let Ok(shared) = self.state.lock() {
                 set_text(&mut stored.szTip, &shared.status.tip);
+                self.update_icon(&mut stored, shared.status.percent);
             }
             *stored
         };
@@ -461,18 +464,33 @@ impl Host {
         }
     }
 
-    fn apply_tip(&self, tip: &str) {
+    fn update_icon(&self, stored: &mut NOTIFYICONDATAW, percent: Option<u8>) -> bool {
+        let mut meter = self.meter.borrow_mut();
+        if meter.as_ref().map(|(n, _)| *n) == percent {
+            return false;
+        }
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        *meter = percent.and_then(|v| crate::native_icons::meter(v, size).map(|icon| (v, icon)));
+        stored.hIcon = meter
+            .as_ref()
+            .map_or_else(|| resource_icon(size), |(_, icon)| icon.0);
+        true
+    }
+    fn apply_tip(&self, tip: &str, percent: Option<u8>) {
         let update = {
             let mut stored = self.icon.borrow_mut();
-            if same_text(&stored.szTip, tip) {
+            let changed = self.update_icon(&mut stored, percent);
+            if !changed && same_text(&stored.szTip, tip) {
                 return;
             }
             set_text(&mut stored.szTip, tip);
             let mut update = *stored;
-            update.uFlags = NIF_TIP | NIF_SHOWTIP;
+            update.uFlags = NIF_TIP | NIF_SHOWTIP | if changed { NIF_ICON } else { 0 };
             update
         };
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &update) };
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &update) } == 0 {
+            self.reinstall();
+        }
     }
 
     fn show_notice(&self, notice: &Notice) {
@@ -500,7 +518,7 @@ impl Host {
         if !self.installed.load(Ordering::Acquire) {
             return;
         }
-        self.apply_tip(&status.tip);
+        self.apply_tip(&status.tip, status.percent);
         if let Some(notice) = notice {
             self.show_notice(&notice);
         }
@@ -699,6 +717,7 @@ fn run(
             actions,
             state,
             icon: RefCell::new(icon),
+            meter: RefCell::new(None),
             installed: installed.clone(),
             hotkey: Cell::new(None),
             hotkey_state,
@@ -893,6 +912,25 @@ mod tests {
                 MenuEntry::Separator => None,
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop and Explorer"]
+    fn tray_meter_switches_on_a_live_shell() {
+        let tray = Tray::spawn().expect("tray thread");
+        let start = Instant::now();
+        while !tray.available() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(tray.available());
+        for percent in [Some(7), Some(78), Some(100), None] {
+            tray.set_status(TrayStatus {
+                percent,
+                ..Default::default()
+            });
+            thread::sleep(Duration::from_millis(75));
+            assert!(tray.available());
+        }
     }
 
     #[test]

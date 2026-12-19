@@ -218,7 +218,7 @@ impl Cell {
             _ => self.display(),
         }
     }
-    fn cmp(&self, b: &Self) -> Ordering {
+    pub(super) fn cmp(&self, b: &Self) -> Ordering {
         match (self, b) {
             (Text(a), Text(b)) => a.cmp(b),
             (Bytes(a) | LowerBound(a), Bytes(b) | LowerBound(b))

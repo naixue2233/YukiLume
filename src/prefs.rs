@@ -76,6 +76,7 @@ pub enum Change {
     AutoStart(bool),
     CloseBehavior(CloseBehavior),
     Notify(bool),
+    TrayPercent(bool),
     Hotkey(Hotkey),
     HideSystem(bool),
     Heat(bool),
@@ -253,6 +254,12 @@ pub struct Prefs {
     pub accent_mode: AccentMode,
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
+    pub favorites: Vec<String>,
+    pub recent_colors: Vec<String>,
+    #[serde(default)]
+    pub group_processes: bool,
+    #[serde(default = "default_true")]
+    pub tray_percent: bool,
     pub hide_system: bool,
     #[serde(default = "default_start_view")]
     pub start_view: View,
@@ -307,6 +314,10 @@ impl Default for Prefs {
             heat: true,
             accent_mode: AccentMode::System,
             accent_color: accent::DEFAULT_HEX.to_string(),
+            favorites: vec![],
+            recent_colors: vec![],
+            group_processes: false,
+            tray_percent: true,
             hide_system: false,
             start_view: View::Processes,
             interval: DEFAULT_INTERVAL,
@@ -360,6 +371,8 @@ impl Prefs {
 
     /// Restores safe values for hand-edited or imported files.
     pub fn sanitize(&mut self) {
+        crate::swatches::normalize(&mut self.favorites);
+        crate::swatches::normalize(&mut self.recent_colors);
         self.accent_color = accent::normalize_hex(&self.accent_color)
             .unwrap_or_else(|| accent::DEFAULT_HEX.to_string());
         if !INTERVALS.contains(&self.interval) {

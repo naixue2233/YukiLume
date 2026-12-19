@@ -172,7 +172,7 @@ impl Atlas {
         cx.notify();
     }
 
-    fn resolved_dark(&self, appearance: WindowAppearance) -> bool {
+    pub(super) fn resolved_dark(&self, appearance: WindowAppearance) -> bool {
         match self.prefs.theme {
             ThemePref::System => system_dark(appearance),
             ThemePref::Light => false,
@@ -230,6 +230,9 @@ impl Atlas {
     }
 
     pub(super) fn commit_accent(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.accent_mode == AccentMode::Custom {
+            crate::swatches::remember(&mut self.prefs.recent_colors, &self.prefs.accent_color);
+        }
         self.update_theme(cx);
         if self.save_prefs(cx) {
             self.note(format!("已应用主题颜色 {}", accent::hex(accent::base())));
@@ -244,9 +247,16 @@ impl Atlas {
     ) {
         match change {
             Change::Theme(theme) => {
+                let was_dark = self.dark;
                 self.prefs.theme = theme;
                 self.system_dark = system_dark(w.appearance());
                 self.dark = self.resolved_dark(w.appearance());
+                if was_dark != self.dark && !cx.reduce_motion() {
+                    self.reveal = Some(motion::Reveal {
+                        origin: w.mouse_position(),
+                        start: Instant::now(),
+                    });
+                }
                 self.update_theme(cx);
                 self.save_prefs(cx);
             }
@@ -331,6 +341,11 @@ impl Atlas {
             }
             Change::CloseBehavior(behavior) => {
                 self.prefs.set_close_behavior(behavior);
+                self.save_prefs(cx);
+                self.sync_tray(w);
+            }
+            Change::TrayPercent(on) => {
+                self.prefs.tray_percent = on;
                 self.save_prefs(cx);
                 self.sync_tray(w);
             }
@@ -752,7 +767,7 @@ impl Atlas {
             .child(knob)
     }
 
-    fn accent_swatch(
+    pub(super) fn accent_swatch(
         &self,
         p: Palette,
         index: usize,
@@ -913,7 +928,7 @@ impl Atlas {
         }
 
         if self.setting_matches(
-            "主题颜色 强调色 主题色 颜色 自定义 跟随系统 更多自定义 调色板 圆形色谱图 色轮 色相 取色 饱和度 明度 亮度 color wheel spectrum hsv theme",
+            "主题颜色 强调色 主题色 颜色 收藏 最近使用 配色 导入配色 导出配色 自定义 跟随系统 更多自定义 调色板 圆形色谱图 色轮 色相 取色 饱和度 明度 亮度 color wheel spectrum hsv theme",
         ) {
             let mode = self.prefs.accent_mode;
             let options = AccentMode::ALL.map(|(value, label)| {
@@ -1001,7 +1016,8 @@ impl Atlas {
                                 .child(motion::page("accent-wheel", self.color_picker(p, cx))),
                         );
                     }
-                    body = body.child(self.setting_desc(p, "在圆盘内点选或拖动，越靠近圆心颜色越淡。松开鼠标保存，按 Esc 撤销本次拖动。"));
+                    body = body.child(self.palette_library(p,cx))
+                        .child(self.setting_desc(p, "圆心颜色最淡，松开鼠标保存。拖动时按 Esc 可撤销。"));
                 }
             } else {
                 body = body.child(
@@ -1229,6 +1245,27 @@ impl Atlas {
             ));
         }
 
+        if self.setting_matches("动态托盘图标 内存使用率 百分比 tray percentage") {
+            let control = self
+                .setting_toggle(
+                    p,
+                    "settings-tray-meter",
+                    self.prefs.tray_percent,
+                    Cmd::Set(Change::TrayPercent(!self.prefs.tray_percent)),
+                    cx,
+                )
+                .into_any_element();
+            cards.push(self.setting_card(
+                p,
+                stacked,
+                "托盘显示内存使用率",
+                self.setting_desc(
+                    p,
+                    "实时显示已用物理内存百分比。暂停或查看快照时恢复应用图标。",
+                ),
+                Some(control),
+            ));
+        }
         if self.setting_matches("托盘通知 通知 提示 隐藏 tray notify notification") {
             let control = self
                 .setting_toggle(

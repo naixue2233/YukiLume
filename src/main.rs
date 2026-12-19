@@ -8,10 +8,12 @@ mod files;
 mod graphs;
 mod grid;
 mod icons;
+mod insights;
 mod maintenance;
 mod modal;
 mod motion;
 mod model;
+mod native_icons;
 mod physical;
 mod picker;
 mod prefs;
@@ -22,6 +24,7 @@ mod roundtrip;
 mod settings;
 mod shell;
 mod snapshot;
+mod swatches;
 mod timer;
 mod tray;
 
@@ -76,6 +79,11 @@ enum Cmd {
     Set(prefs::Change),
     ApplyAccent,
     TogglePicker,
+    Favorite,
+    ImportPalette,
+    ExportPalette,
+    GroupProcesses,
+    CloseDetails,
     SettingsConfirm(settings::Confirm),
     SettingsCancel,
     ClearSettingsSearch,
@@ -117,6 +125,8 @@ enum Output {
     Saved(PathBuf),
     SettingsExported(PathBuf),
     SettingsImported(Prefs),
+    PaletteRead(swatches::PaletteFile),
+    PaletteSaved,
     Cancelled,
 }
 type TaskResult = Result<Output, String>;
@@ -125,6 +135,9 @@ struct Atlas {
     logo: Arc<gpui_kit::Image>,
     dark: bool,
     collapsed: bool,
+    sidebar_motion: Option<motion::Sidebar>,
+    reveal: Option<motion::Reveal>,
+    chart_start: Option<Instant>,
     pinned: bool,
     admin: bool,
     tray: Option<Tray>,
@@ -158,6 +171,9 @@ struct Atlas {
     view: View,
     data: Arc<Table>,
     order: Vec<usize>,
+    groups: insights::Groups,
+    app_icons: native_icons::Icons,
+    details: bool,
     sort: (usize, bool),
     selection: Option<usize>,
     scroll: UniformListScrollHandle,
@@ -332,6 +348,9 @@ impl Atlas {
             dark,
             collapsed,
             pinned,
+            sidebar_motion: None,
+            reveal: None,
+            chart_start: None,
             admin: core::elevated(),
             tray,
             picker: picker::Picker::new(&prefs.accent_color),
@@ -364,6 +383,9 @@ impl Atlas {
             view,
             data: Arc::default(),
             order: Vec::new(),
+            groups: Default::default(),
+            app_icons: Default::default(),
+            details: false,
             sort: view.sort(),
             selection: None,
             scroll: UniformListScrollHandle::new(),

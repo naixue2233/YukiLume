@@ -77,7 +77,11 @@ fn track(ratio: f32, color: Rgba, colors: Colors) -> Div {
 }
 
 /// Points are normalized from left to right and from the bottom to the top.
-fn plot(segments: Vec<Vec<(f32, f32)>>, color: Rgba, grid: Option<Rgba>) -> impl IntoElement {
+pub(super) fn plot(
+    segments: Vec<Vec<(f32, f32)>>,
+    color: Rgba,
+    grid: Option<Rgba>,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, window, _| {
@@ -144,26 +148,52 @@ fn age_position(now: u64, time: u64, span: u64) -> f32 {
     1. - fraction(now.saturating_sub(time), span)
 }
 
+#[cfg(test)]
 fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
+    rolling_points(s, metric, 1.)
+}
+
+fn blend(from: f32, to: f32, progress: f32) -> f32 {
+    if progress >= 1. {
+        to
+    } else {
+        from + (to - from) * progress
+    }
+}
+
+fn rolling_points(s: &Snapshot, metric: usize, progress: f32) -> Vec<Vec<(f32, f32)>> {
     let Some(&(first, _)) = s.trends.first() else {
         return vec![];
     };
     let now = s.system.timestamp_ms;
     let span = now.saturating_sub(first).clamp(4_000, 60_000);
+    let prev = s.trends.iter().rev().nth(1);
+    let prev_time = prev.map_or(now, |v| v.0);
+    let prev_span = prev_time.saturating_sub(first).clamp(4_000, 60_000);
     let missing = |t| metric == 3 && s.standby_gaps.binary_search(&t).is_ok();
-    let (lo, hi) = s
-        .trends
-        .iter()
-        .filter(|(t, _)| !missing(*t))
-        .fold((u64::MAX, 0), |(lo, hi), (_, v)| {
-            (lo.min(v[metric]), hi.max(v[metric]))
-        });
-    if lo > hi {
+    let bounds = |until: u64| {
+        let (lo, hi) = s
+            .trends
+            .iter()
+            .filter(|(t, _)| *t <= until && !missing(*t))
+            .fold((u64::MAX, 0), |(lo, hi), (_, v)| {
+                (lo.min(v[metric]), hi.max(v[metric]))
+            });
+        if lo > hi {
+            return None;
+        }
+        let pad = ((hi - lo) / 6).max(16 * 1024 * 1024);
+        let floor = lo.saturating_sub(pad);
+        Some((floor, hi.saturating_add(pad) - floor))
+    };
+    let Some((floor, range)) = bounds(now) else {
         return vec![];
-    }
-    let pad = ((hi - lo) / 6).max(16 * 1024 * 1024);
-    let floor = lo.saturating_sub(pad);
-    let range = hi.saturating_add(pad) - floor;
+    };
+    let old_bounds = if progress < 1. {
+        bounds(prev_time)
+    } else {
+        None
+    };
     let mut segments = Vec::new();
     let mut line = Vec::new();
     for &(t, v) in &s.trends {
@@ -172,10 +202,25 @@ fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
                 segments.push(std::mem::take(&mut line));
             }
         } else {
-            line.push((
+            let x = blend(
+                age_position(prev_time, t, prev_span),
                 age_position(now, t, span),
-                fraction(v[metric] - floor, range),
-            ));
+                progress,
+            );
+            let y = fraction(v[metric].saturating_sub(floor), range);
+            let y = if let Some((base, height)) = old_bounds
+                && (t < now || !missing(prev_time))
+            {
+                let old = if t == now {
+                    prev.map_or(v[metric], |(_, v)| v[metric])
+                } else {
+                    v[metric]
+                };
+                blend(fraction(old.saturating_sub(base), height), y, progress)
+            } else {
+                y
+            };
+            line.push((x, y));
         }
     }
     if !line.is_empty() {
@@ -184,17 +229,17 @@ fn spark_points(s: &Snapshot, metric: usize) -> Vec<Vec<(f32, f32)>> {
     segments
 }
 
-pub fn mini(s: &Snapshot, dark: bool) -> Div {
+pub fn mini(s: &Snapshot, dark: bool, progress: f32) -> Div {
     let c = Colors::new(dark);
-    div()
-        .w_full()
-        .flex_1()
-        .min_h_0()
-        .child(plot(spark_points(s, 0), c.series[0], Some(c.border)))
+    div().w_full().flex_1().min_h_0().child(plot(
+        rolling_points(s, 0, progress),
+        c.series[0],
+        Some(c.border),
+    ))
 }
 
 /// Five independent, auto-scaled, one-minute charts. All series have the same time axis.
-pub fn ribbon(s: &Snapshot, dark: bool) -> Div {
+pub fn ribbon(s: &Snapshot, dark: bool, progress: f32) -> Div {
     let colors = Colors::new(dark);
     let values = metrics(&s.system);
     let mut strip = colors.panel().w_full().h(px(122.)).flex_none();
@@ -233,6 +278,45 @@ pub fn ribbon(s: &Snapshot, dark: bool) -> Div {
         } else {
             String::new()
         };
+        let previous = s
+            .trends
+            .iter()
+            .rev()
+            .nth(1)
+            .filter(|(time, _)| i != 3 || s.standby_gaps.binary_search(time).is_err());
+        let mut digits = div().relative().h(px(32.)).overflow_hidden().child(label(
+            number.to_owned(),
+            colors.ink,
+            26.,
+        ));
+        if available
+            && progress < 1.
+            && let Some((_, v)) = previous
+        {
+            let past = bytes(v[i]);
+            if past != amount
+                && let Some((n, u)) = past.split_once(' ')
+                && u == unit
+            {
+                let direction = if values[i] > v[i] { 1. } else { -1. };
+                let dy = direction * 32.;
+                digits = div()
+                    .relative()
+                    .h(px(32.))
+                    .overflow_hidden()
+                    .child(
+                        label(number.to_owned(), colors.ink, 26.)
+                            .relative()
+                            .top(px(dy * (1. - progress))),
+                    )
+                    .child(
+                        label(n.to_owned(), colors.ink, 26.)
+                            .absolute()
+                            .left_0()
+                            .top(px(-dy * progress)),
+                    );
+            }
+        }
         let mut cell = cell
             .child(
                 row()
@@ -253,12 +337,12 @@ pub fn ribbon(s: &Snapshot, dark: bool) -> Div {
                     .items_baseline()
                     .h(px(39.))
                     .gap(px(5.))
-                    .child(label(number.to_owned(), colors.ink, 26.))
+                    .child(digits)
                     .child(label(unit.to_owned(), colors.muted, 13.)),
             );
         if available {
             cell = cell.child(div().w_full().flex_1().min_h_0().child(plot(
-                spark_points(s, i),
+                rolling_points(s, i, progress),
                 c,
                 None,
             )));
@@ -293,6 +377,10 @@ fn history_span(s: &Snapshot) -> u64 {
         .history
         .first()
         .map_or(0, |(t, _)| s.system.timestamp_ms.saturating_sub(*t));
+    span_for(elapsed)
+}
+
+fn span_for(elapsed: u64) -> u64 {
     [8_000, 20_000, 40_000, 60_000, 90_000]
         .into_iter()
         .find(|span| *span >= elapsed)
@@ -302,20 +390,35 @@ fn history_span(s: &Snapshot) -> u64 {
 fn history_panel(
     s: &Snapshot,
     c: Colors,
+    progress: f32,
     recent: Option<&crate::compare::Recent>,
     cx: &mut Context<crate::Atlas>,
 ) -> Div {
     let sys = &s.system;
     let (lo, step) = percent_axis(s);
     let span = history_span(s);
+    let prev = s.history.iter().rev().nth(1).copied();
+    let old_time = prev.map_or(sys.timestamp_ms, |p| p.0);
+    let old_span = span_for(old_time.saturating_sub(s.history.first().map_or(old_time, |p| p.0)));
     let pts: Vec<_> = s
         .history
         .iter()
         .map(|(t, v)| {
             let percent = fraction(*v, sys.total) * 100.;
             (
-                age_position(sys.timestamp_ms, *t, span),
-                ((percent - lo as f32) / (4 * step) as f32).clamp(0., 1.),
+                blend(
+                    age_position(old_time, *t, old_span),
+                    age_position(sys.timestamp_ms, *t, span),
+                    progress,
+                ),
+                {
+                    let old = if *t == sys.timestamp_ms {
+                        prev.map_or(percent, |(_, v)| fraction(v, sys.total) * 100.)
+                    } else {
+                        percent
+                    };
+                    ((blend(old, percent, progress) - lo as f32) / (4 * step) as f32).clamp(0., 1.)
+                },
             )
         })
         .collect();
@@ -535,6 +638,7 @@ fn process_panel(s: &Snapshot, c: Colors) -> Div {
 pub fn overview(
     s: &Snapshot,
     dark: bool,
+    progress: f32,
     recent: Option<&crate::compare::Recent>,
     cx: &mut Context<crate::Atlas>,
 ) -> Div {
@@ -546,7 +650,7 @@ pub fn overview(
         .min_h(px(480.))
         .min_w_0()
         .gap(px(12.))
-        .child(history_panel(s, c, recent, cx))
+        .child(history_panel(s, c, progress, recent, cx))
         .child(
             div()
                 .flex()
@@ -565,6 +669,33 @@ pub fn overview(
 mod tests {
     use super::{Snapshot, age_position, history_span, percent_axis, spark_points};
     use crate::core::Sample;
+
+    #[test]
+    fn rolling_chart_interpolates_timestamps_and_rescaling_without_altering_samples() {
+        let mut s = Snapshot::default();
+        for i in 0..=3 {
+            s.update(Sample {
+                timestamp_ms: 1000 * i,
+                total: 1 << 30,
+                available: (1024 - i * 16) << 20,
+                ..Default::default()
+            });
+        }
+        let before = super::rolling_points(&s, 0, 1.);
+        s.update(Sample {
+            timestamp_ms: 4000,
+            total: 1 << 30,
+            available: 0,
+            ..Default::default()
+        });
+        let start = super::rolling_points(&s, 0, 0.);
+        let mid = super::rolling_points(&s, 0, 0.5);
+        let end = super::rolling_points(&s, 0, 1.);
+        assert_eq!(&start[0][..4], &before[0]);
+        assert!(start[0][2].0 > mid[0][2].0 && mid[0][2].0 > end[0][2].0);
+        assert_eq!(end[0][4].0, 1.);
+        assert_eq!(s.trends[4].1[0], 1 << 30);
+    }
 
     #[test]
     fn missing_standby_breaks_only_its_own_series_and_survives_roundtrip() {

@@ -88,3 +88,65 @@ pub(super) fn control_spring_animation(target: f32) -> SpringAnimation<f32> {
         .to(target)
         .with_epsilon(INDEX_EPSILON)
 }
+
+/// Frame scheduling is confined to short, visible transitions. No timer runs
+/// between samples, or when Windows animation effects are disabled.
+pub fn phase(start: std::time::Instant, ms: f32, w: &mut Window, cx: &App) -> f32 {
+    let t = start.elapsed().as_secs_f32() * 1000. / ms;
+    if t >= 1. || cx.reduce_motion() {
+        return 1.;
+    }
+    w.request_animation_frame();
+    1. - (1. - t).powi(3)
+}
+
+pub struct Sidebar {
+    pub from: f32,
+    pub start: std::time::Instant,
+}
+impl Sidebar {
+    pub fn width(&self, target: f32, w: &mut Window, cx: &App) -> f32 {
+        self.from + (target - self.from) * phase(self.start, 210., w, cx)
+    }
+}
+
+pub struct Reveal {
+    pub origin: Point<Pixels>,
+    pub start: std::time::Instant,
+}
+impl Reveal {
+    pub fn layer(&self, s: Size<Pixels>, t: f32, dark: bool) -> Div {
+        let x = f32::from(self.origin.x).clamp(0., s.width.into());
+        let y = f32::from(self.origin.y).clamp(0., s.height.into());
+        let radius = x
+            .max(f32::from(s.width) - x)
+            .hypot(y.max(f32::from(s.height) - y));
+        let r = radius * t;
+        let p = crate::shell::colors(dark);
+        // A concentric translucent wash lets text remain legible through the
+        // switch. It is non-interactive and never captures the desktop.
+        let ring = |rad: f32| {
+            div()
+                .absolute()
+                .left(px(x - rad))
+                .top(px(y - rad))
+                .size(px(2. * rad))
+                .rounded_full()
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .child(
+                ring(radius + 2.)
+                    .border(px(radius + 2. - r))
+                    .border_color(crate::shell::colors(!dark).body.opacity(0.24 * (1. - t))),
+            )
+            .child(
+                ring(r)
+                    .bg(p.accent.opacity(0.075 * (1. - t)))
+                    .border_2()
+                    .border_color(p.accent.opacity(0.3 * (1. - t))),
+            )
+    }
+}
