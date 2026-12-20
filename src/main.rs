@@ -447,6 +447,12 @@ impl Atlas {
             last_second: None,
             report: String::new(),
         };
+        if !headless {
+            atlas.timer.restore();
+            if atlas.timer.warning.is_some() {
+                atlas.note("定时清理未恢复，请查看「设置 → 数据与采样」。");
+            }
+        }
         atlas.sample();
         atlas.prepare_start();
         atlas.sync_tray(window);

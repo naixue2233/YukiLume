@@ -469,13 +469,19 @@ impl Atlas {
             cx.notify();
             return;
         }
+        let resume = self.timer.enabled();
+        if resume {
+            self.timer.suspend();
+        }
         match prefs::relaunch_elevated() {
             Ok(()) => {
                 self.quitting = true;
-                self.timer.cancel();
                 w.remove_window();
             }
             Err(e) => {
+                if resume {
+                    self.timer.restore();
+                }
                 self.note(e);
                 cx.notify();
             }
@@ -1382,7 +1388,7 @@ impl Atlas {
                 .setting_choices(p, "settings-close", &options, px(330.), cx)
                 .into_any_element();
             let desc = if self.tray_ready() {
-                "关闭窗口时的行为。「每次询问」会弹出选择并可勾选记住；「隐藏到托盘」保留后台采样与定时清理；「退出程序」会停止定时清理。"
+                "关闭窗口时的行为。「每次询问」会弹出选择并可勾选记住；「隐藏到托盘」保留后台采样与定时清理；「退出程序」会暂停清理，下次启动自动恢复。"
             } else {
                 "关闭窗口时的行为。当前系统托盘不可用，关闭窗口将直接退出。"
             };
@@ -1571,6 +1577,11 @@ impl Atlas {
             } else {
                 "未启用。可设置按固定间隔缩减工作集、写回页面或清空备用列表。定时清理与采样暂停、隐藏到托盘相互独立。".into()
             };
+            if let Some(error) = &self.timer.warning {
+                desc.push_str(&format!(" {error}"));
+            } else if self.timer.enabled() {
+                desc.push_str(" 重启后自动恢复。");
+            }
             if !self.timer.log.is_empty() && !offline {
                 desc.push_str(" 上次结果可在详细信息中查看。");
             }
@@ -1720,7 +1731,7 @@ impl Atlas {
                 Some(
                     div().w(px(340.)).flex_none().child(self.confirm_row(
                         p,
-                        "确认后将弹出 Windows UAC 授权窗口，并以管理员身份重新启动 YukiLume。当前定时清理、基线设置与打开的只读快照会丢失。",
+                        "确认后将弹出 Windows UAC 授权窗口，并以管理员身份重新启动 YukiLume。定时清理将自动恢复。基线与已打开的只读快照会丢失。",
                         "确认重启",
                         Cmd::RelaunchAdmin,
                         cx,

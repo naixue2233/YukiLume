@@ -644,7 +644,9 @@ impl Atlas {
                 self.note("已核对开机标识，正在对比同次开机的两份快照。定时清理已关闭。");
             }
             Ok(Output::Opened(snap, path, base)) => {
-                self.timer.cancel();
+                if let Err(error) = self.timer.disable() {
+                    self.timer.warning = Some(error);
+                }
                 self.monitor.interrupt();
                 self.pending_sample = None;
                 self.paused = false;
@@ -811,9 +813,9 @@ impl Atlas {
         let event = self.timer.events.as_ref().map(|rx| rx.try_recv());
         if let Some(event) = event {
             match event {
-                Ok((deadline, result)) => {
+                Ok((deadline, result, log)) => {
                     self.timer.deadline = Some(deadline);
-                    self.timer.log = timer::timer_log(&result);
+                    self.timer.log = log;
                     let (title, body) = timer::outcome_notice(&result);
                     let notice = if result.failed {
                         tray::Notice::error(title, body)
@@ -823,8 +825,11 @@ impl Atlas {
                         tray::Notice::info(title, body)
                     };
                     if result.failed {
-                        self.timer.cancel();
-                        self.tell(format!("定时清理已因错误停止\n\n{}", self.timer.log));
+                        let mut report = format!("定时清理已因错误停止\n\n{}", self.timer.log);
+                        if let Err(error) = self.timer.disable() {
+                            report.push_str(&format!("\n{error}"));
+                        }
+                        self.tell(report);
                     } else {
                         self.note("定时任务已结束本轮，可在清理设置中查看结果");
                     }
@@ -832,8 +837,12 @@ impl Atlas {
                     cx.notify();
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.timer.cancel();
-                    self.tell("定时任务中断，已停止。");
+                    let message = self
+                        .timer
+                        .disable()
+                        .err()
+                        .unwrap_or_else(|| "定时任务中断，已停止。".into());
+                    self.tell(message);
                     self.notify_away(
                         w,
                         tray::Notice::error("定时清理已停止", "定时任务中断，已停止。"),
@@ -1278,14 +1287,15 @@ impl Atlas {
                 cx.notify();
             }
             Clean(schedule) if self.live.is_none() => {
+                let switching = self.scheduled != schedule;
                 self.scheduled = schedule;
-                if self.panel != Some(Panel::Clean) {
-                    self.choices = if schedule && self.timer.enabled() {
+                if switching || self.panel != Some(Panel::Clean) {
+                    self.choices = if schedule && self.timer.minutes > 0 {
                         self.timer.actions
                     } else {
                         [false; 4]
                     };
-                    if schedule && self.timer.enabled() {
+                    if schedule && self.timer.minutes > 0 {
                         self.period = self.timer.minutes;
                     }
                     self.minutes
@@ -1309,6 +1319,9 @@ impl Atlas {
                 self.panel = None;
                 let choices = self.choices;
                 if self.scheduled {
+                    if self.headless {
+                        return;
+                    }
                     if let Err(e) = self.timer.schedule(Arc::new(|| {}), self.period, choices) {
                         self.tell(e);
                     } else {
@@ -1324,9 +1337,11 @@ impl Atlas {
                 }
             }
             Stop => {
-                self.timer.cancel();
                 self.panel = None;
-                self.note("已停止定时清理");
+                match self.timer.disable() {
+                    Ok(()) => self.note("已停止定时清理，重启后保持关闭"),
+                    Err(error) => self.tell(error),
+                }
             }
             LastReport => self.tell(self.timer.log.clone()),
             Batch(delta) => {

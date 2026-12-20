@@ -114,7 +114,7 @@ impl Atlas {
         let desc = if self.job.is_some() {
             "请等待当前任务结束后再操作。"
         } else if self.scheduled {
-            "仅在程序运行时生效。首次清理会等待一个完整间隔，暂停采样不会暂停定时清理。"
+            "重启后自动恢复。首次清理等待一个完整间隔，错过的任务不会补跑。"
         } else {
             "清理会影响全系统。备用内存已经计入可用内存，通常无需清空。"
         };
@@ -139,7 +139,7 @@ impl Atlas {
         let p = colors(self.dark);
         let msg = if self.scheduled {
             format!(
-                "将每隔 {} 分钟执行一次，直到手动停止、打开快照、发生错误或退出程序。{}",
+                "每隔 {} 分钟清理一次。重启程序后自动恢复。手动停止、打开快照或清理失败时关闭。{}",
                 self.period,
                 if self.timer.enabled() {
                     "确认后将替换原定时任务。"
@@ -302,7 +302,7 @@ impl Atlas {
                     .text_size(model::font_px(12.5))
                     .line_height(model::font_px(19.))
                     .text_color(p.muted)
-                    .child("直接退出：停止采样与定时清理并退出程序。"),
+                    .child("直接退出后暂停清理，下次启动自动恢复。"),
             )
             .child(
                 div()
