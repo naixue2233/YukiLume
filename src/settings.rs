@@ -77,7 +77,7 @@ impl Section {
             Self::Data => "采样间隔、字节单位与定时清理。",
             Self::Shortcuts => "全局快捷键与当前窗口快捷键。",
             Self::Permissions => "当前权限、管理员重启与扫描说明。",
-            Self::Config => "配置文件、诊断信息与关于。",
+            Self::Config => "软件更新、配置文件与诊断信息。",
         }
     }
 }
@@ -345,6 +345,9 @@ impl Atlas {
                     return;
                 }
                 let result = login::set(&self.login, mode);
+                if result.is_ok() {
+                    self.login_warning = None;
+                }
                 if result.is_ok() && mode != login::Mode::Off && self.login_instance.is_none() {
                     self.login_instance = login::Instance::start(false).ok().flatten();
                 }
@@ -362,6 +365,10 @@ impl Atlas {
                 self.prefs.set_close_behavior(behavior);
                 self.save_prefs(cx);
                 self.sync_tray(w);
+            }
+            Change::AutoCheckUpdates(on) => {
+                self.prefs.auto_check_updates = on;
+                self.save_prefs(cx);
             }
             Change::TrayPercent(on) => {
                 self.prefs.tray_percent = on;
@@ -401,6 +408,7 @@ impl Atlas {
         imported.sanitize();
         // Automatic capture is a local opt-in. A theme or preference import cannot enable it.
         imported.studio.capture = self.prefs.studio.capture;
+        imported.auto_check_updates = self.prefs.auto_check_updates;
 
         if !self.headless
             && let Err(e) = prefs::save(&imported)
@@ -1310,6 +1318,15 @@ impl Atlas {
             ),
             State::Unavailable(error) => self.setting_desc(p, error.clone()),
         };
+        let desc = if let Some(error) = &self.login_warning {
+            desc.child(
+                div()
+                    .text_color(p.warn)
+                    .child(format!("自动迁移未完成。{error}")),
+            )
+        } else {
+            desc
+        };
         body = body.child(self.secondary_button(
             p,
             "login-windows",
@@ -1753,6 +1770,84 @@ impl Atlas {
 
     fn config_cards(&self, p: Palette, stacked: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let mut cards = Vec::new();
+        if self.setting_matches(
+            "软件更新 版本 检测更新 检查更新 启动时自动检查 下载 正式版 update version github",
+        ) {
+            use update::Status;
+            let status = &self.updater.status;
+            let available = matches!(status, Status::Available(_));
+            let mut controls = row().gap(px(8.)).flex_wrap();
+            if !matches!(status, Status::Checking) {
+                controls = controls.child(self.secondary_button(
+                    p,
+                    "check-update",
+                    Cmd::CheckUpdate,
+                    if matches!(status, Status::Failed(_)) {
+                        "重新检查"
+                    } else {
+                        "检测更新"
+                    },
+                    cx,
+                ));
+            }
+            controls = controls.child(
+                self.secondary_button(
+                    p,
+                    "open-release",
+                    if available {
+                        Cmd::ShowUpdate
+                    } else {
+                        Cmd::OpenRelease
+                    },
+                    if available {
+                        "查看更新"
+                    } else {
+                        "查看发布页"
+                    },
+                    cx,
+                )
+                .when(available, |b| b.text_color(p.accent).border_color(p.accent)),
+            );
+            let mut body = column().gap(px(10.)).w_full().child(controls);
+            if self.updater.browser_failed {
+                body = body.child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(text("无法打开浏览器", 12., p.warn))
+                        .child(self.secondary_button(
+                            p,
+                            "copy-release",
+                            Cmd::CopyRelease,
+                            "复制发布页链接",
+                            cx,
+                        )),
+                );
+            }
+            body = body.child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(self.setting_desc(p, "启动时自动检查更新"))
+                    .child(self.setting_toggle(
+                        p,
+                        "auto-updates",
+                        self.prefs.auto_check_updates,
+                        Cmd::Set(Change::AutoCheckUpdates(!self.prefs.auto_check_updates)),
+                        cx,
+                    )),
+            );
+            cards.push(self.setting_card_body(
+                p,
+                "软件更新",
+                self.setting_desc(
+                    p,
+                    format!("当前版本 {} · {}", update::CURRENT, status.label()),
+                ),
+                body,
+            ));
+        }
         if self
             .setting_matches("配置文件 设置文件 导入 导出 打开文件夹 config import export folder")
         {

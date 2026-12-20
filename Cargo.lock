@@ -9361,17 +9361,20 @@ dependencies = [
 
 [[package]]
 name = "yukilume"
-version = "0.4.0"
+version = "0.4.1-dev"
 dependencies = [
+ "chrono",
  "flate2",
  "gpui-kit",
  "gpui-pre-windows",
  "image",
  "raw-window-handle",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg",
  "winresource",

@@ -10,9 +10,10 @@ impl Atlas {
             ("手动清理", !self.scheduled, Clean(false)),
             ("定时清理", self.scheduled, Clean(true)),
         ];
-        let mut body = column().gap(px(13.)).flex_none().child(
-            self.setting_choices(p, "clean-mode", &options, choice_width, cx),
-        );
+        let mut body = column()
+            .gap(px(13.))
+            .flex_none()
+            .child(self.setting_choices(p, "clean-mode", &options, choice_width, cx));
         if self.scheduled {
             let mut times = row()
                 .gap(px(7.))
@@ -149,10 +150,12 @@ impl Atlas {
         } else {
             "确认后立即对本机执行一次。".into()
         };
-        let mut body = column()
-            .gap(px(12.))
-            .flex_none()
-            .child(div().text_color(p.warn).line_height(model::font_px(22.)).child(msg));
+        let mut body = column().gap(px(12.)).flex_none().child(
+            div()
+                .text_color(p.warn)
+                .line_height(model::font_px(22.))
+                .child(msg),
+        );
         for (i, action) in CleanOp::ALL.iter().enumerate() {
             if self.choices[i] {
                 body = body.child(
@@ -229,7 +232,9 @@ impl Atlas {
                 )
             };
             if selected {
-                row = row.child(spacer()).child(icon("\u{e73e}", 12.).text_color(p.accent));
+                row = row
+                    .child(spacer())
+                    .child(icon("\u{e73e}", 12.).text_color(p.accent));
             }
             rows = rows.child(row);
         }
@@ -308,6 +313,34 @@ impl Atlas {
             )
             .child(checkbox)
     }
+    fn update_body(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(self.dark);
+        let update::Status::Available(info) = &self.updater.status else {
+            return div();
+        };
+        let mut body = column().gap(px(12.)).flex_none()
+            .child(div().text_color(p.accent).text_size(model::font_px(15.))
+                .child(format!("YukiLume {}  →  {}", update::CURRENT, info.tag)))
+            .child(div().text_color(p.muted).text_size(model::font_px(12.5))
+                .child(format!("发布时间（本地）  {}", info.published)))
+            .child(div().bg(p.body).rounded(px(8.)).p(px(14.)).text_color(p.ink)
+                .text_size(model::font_px(13.5)).line_height(model::font_px(22.))
+                .child(info.notes.clone()))
+            .child(div().text_color(p.muted).text_size(model::font_px(12.5))
+                .line_height(model::font_px(19.))
+                .child("立即更新会打开 GitHub 发布页，供你下载安装包或便携版。选择稍后再说，24 小时内不再提醒此版本。"));
+        if self.updater.browser_failed {
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(text("无法打开浏览器", 12., p.warn))
+                    .child(self.btn("copy-update", CopyRelease, "", "复制发布页链接", "", cx)),
+            );
+        }
+        body
+    }
+
     pub(super) fn dialog(&self, panel: Panel, s: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let dialog_width = (s.width - px(36.)).min(px(510.));
@@ -334,6 +367,7 @@ impl Atlas {
                         .child(self.report.clone()),
                 ),
             ),
+            Panel::Update => ("发现新版本", self.update_body(cx)),
             Panel::Close => ("关闭 YukiLume", self.close_body(cx)),
         };
         let mut footer = row()
@@ -345,7 +379,27 @@ impl Atlas {
             .border_color(p.border)
             .flex_none()
             .justify_end();
-        if panel == Panel::Close {
+        if panel == Panel::Update {
+            footer = footer
+                .child(
+                    self.btn("update-later", Close, "", "稍后再说", "Esc", cx)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.card)
+                        .w(px(108.)),
+                )
+                .child(
+                    self.btn(
+                        "update-now",
+                        UpdateNow,
+                        "",
+                        "立即更新",
+                        "打开 GitHub 发布页",
+                        cx,
+                    )
+                    .w(px(108.)),
+                );
+        } else if panel == Panel::Close {
             footer = footer
                 .child(
                     self.btn("close-cancel", Close, "", "取消", "取消关闭  Esc", cx)

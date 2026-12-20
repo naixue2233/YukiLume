@@ -425,6 +425,9 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             "login-tray.png",
             "login-moved.png",
             "login-small.png",
+            "update-small.png",
+            "update-dialog.png",
+            "update-settings.png",
         ]
         .into_iter()
         .enumerate()
@@ -732,6 +735,21 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
                                         }
                                     };
                                     cx.notify();
+                                });
+                            }
+                            32 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::SettingsSection(settings::Section::Config), w, cx);
+                                    a.updater.status = update::compare("0.4.1-dev", r###"{"tag_name":"v0.5.0","draft":false,"prerelease":false,"published_at":"2026-12-20T02:30:00Z","body":"## 本次更新\n- 启动后自动检查正式版，可在设置里随时关闭。\n- 新增安装版，支持保留设置进行升级。\n- 改进托盘启动体验，后台运行时不打断工作。"}"###.as_bytes()).unwrap();
+                                    a.command(Cmd::ShowUpdate, w, cx);
+                                    assert_eq!(a.panel, Some(Panel::Update));
+                                });
+                            }
+                            33 => { w.resize(size(px(1260.), px(802.))); }
+                            34 => {
+                                entity.update(cx, |a, cx| {
+                                    a.command(Cmd::Close, w, cx);
+                                    assert!(a.panel.is_none());
                                 });
                             }
                             _ => {}

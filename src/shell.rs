@@ -113,7 +113,7 @@ impl Atlas {
     ) -> Stateful<Div> {
         let p = colors(self.dark);
         let label = label.into();
-        let filled = matches!(cmd, CloseHide)
+        let filled = matches!(cmd, CloseHide | UpdateNow)
             || matches!(cmd, Review | Run | Live | Clean(false)
                 if self.panel.is_none() || matches!(cmd, Review | Run));
         let active = matches!(cmd,GroupProcesses if self.prefs.group_processes)

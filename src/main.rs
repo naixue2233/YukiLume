@@ -31,6 +31,7 @@ mod swatches;
 mod timeline;
 mod timer;
 mod tray;
+mod update;
 
 use gpui_kit::{
     component::{
@@ -62,6 +63,7 @@ enum Panel {
     Confirm,
     Report,
     Font,
+    Update,
     Close,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -101,6 +103,11 @@ enum Cmd {
     ResetSettings,
     OpenConfigFolder,
     CopyDiagnostics,
+    CheckUpdate,
+    ShowUpdate,
+    UpdateNow,
+    OpenRelease,
+    CopyRelease,
     OpenLink(prefs::Link),
     Base,
     Compare,
@@ -149,6 +156,7 @@ struct Atlas {
     tray: Option<Tray>,
     prefs: Prefs,
     login: login::State,
+    login_warning: Option<String>,
     login_instance: Option<login::Instance>,
     starting_in_tray: bool,
     tray_seen: bool,
@@ -169,6 +177,7 @@ struct Atlas {
     last_hotkey: Option<HotkeyState>,
     hidden: bool,
     close_remember: bool,
+    updater: update::State,
     notifications: bool,
     hide_notice_shown: bool,
     quitting: bool,
@@ -383,8 +392,10 @@ impl Atlas {
             starting_in_tray: start_hidden,
             tray_seen: last_tray_ready,
             login: login::State::default(),
+            login_warning: None,
             login_instance,
             close_remember: false,
+            updater: update::State::default(),
             notifications,
             hide_notice_shown: false,
             quitting: false,
@@ -485,6 +496,14 @@ fn main() {
     let preview = cfg!(feature = "preview") && std::env::var_os("ATLAS_PREVIEW").is_some();
     let hidden = !check && !preview && start_hidden;
     let automatic = start_hidden || args.iter().any(|arg| arg == "--login");
+    if args.len() == 1 && args[0] == "--migrate-startup" {
+        std::process::exit(if login::migrate(true).is_ok() { 0 } else { 3 });
+    }
+    let login_warning = if !check && !preview && (automatic || args.is_empty()) {
+        login::migrate(false).err()
+    } else {
+        None
+    };
     let login_instance = if !check && !preview && (automatic || args.is_empty()) {
         match login::Instance::start(automatic) {
             Ok(instance) => instance,
@@ -520,7 +539,11 @@ fn main() {
                 ..TitleBar::window_options()
             };
             let result = gpui_kit::open_window(options, cx, |w, cx| {
-                cx.new(|cx| Atlas::new(w, cx, preview || check, hidden, login_instance))
+                cx.new(|cx| {
+                    let mut app = Atlas::new(w, cx, preview || check, hidden, login_instance);
+                    app.login_warning = login_warning;
+                    app
+                })
             });
             match result {
                 Ok((_handle, _entity)) => {

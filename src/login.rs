@@ -1,5 +1,7 @@
 //! Login startup belongs to this Windows account. Importing preferences never
-//! changes registration. Only explicit requests may replace a moved copy.
+//! changes registration. Only verified upgrades can migrate old registrations.
+mod migrate;
+pub use migrate::migrate;
 use std::{io, path::Path};
 use winreg::{
     RegKey,
@@ -84,18 +86,19 @@ fn read(root: &RegKey, key: &str, exe: &str) -> Result<State, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::Off),
         Err(e) => return Err(registry_error(e)),
     };
+    Ok(decode(&value).map_or(State::Unknown, |cmd| classify(&cmd, exe)))
+}
+
+fn decode(value: &winreg::RegValue) -> Option<String> {
     if value.vtype != REG_SZ || value.bytes.len() % 2 != 0 {
-        return Ok(State::Unknown);
+        return None;
     }
     let units: Vec<u16> = value
         .bytes
         .chunks_exact(2)
         .map(|v| u16::from_le_bytes([v[0], v[1]]))
         .collect();
-    let Ok(cmd) = String::from_utf16(units.strip_suffix(&[0]).unwrap_or(&units)) else {
-        return Ok(State::Unknown);
-    };
-    Ok(classify(&cmd, exe))
+    String::from_utf16(units.strip_suffix(&[0]).unwrap_or(&units)).ok()
 }
 
 fn update(root: &RegKey, key: &str, exe: &str, expected: &State, mode: Mode) -> Result<(), String> {

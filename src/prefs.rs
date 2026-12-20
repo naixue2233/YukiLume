@@ -66,6 +66,7 @@ pub enum Change {
     AutoStart(crate::login::Mode),
     CloseBehavior(CloseBehavior),
     Notify(bool),
+    AutoCheckUpdates(bool),
     TrayPercent(bool),
     Hotkey(Hotkey),
     HideSystem(bool),
@@ -252,6 +253,8 @@ pub struct Prefs {
     pub group_processes: bool,
     #[serde(default = "default_true")]
     pub tray_percent: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     pub hide_system: bool,
     #[serde(default = "default_start_view")]
     pub start_view: View,
@@ -308,6 +311,7 @@ impl Default for Prefs {
             recent_colors: vec![],
             group_processes: false,
             tray_percent: true,
+            auto_check_updates: true,
             hide_system: false,
             start_view: View::Processes,
             interval: DEFAULT_INTERVAL,
@@ -810,6 +814,19 @@ mod tests {
         fs::write(&path, vec![b' '; (MAX_CONFIG_BYTES + 1) as usize]).unwrap();
         assert!(load_from(&path).unwrap_err().contains("过大"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_settings_default_to_startup_check_and_keep_opt_out() {
+        let mut prefs: Prefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.auto_check_updates);
+        prefs.auto_check_updates = false;
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        assert!(
+            !serde_json::from_slice::<Prefs>(&saved)
+                .unwrap()
+                .auto_check_updates
+        );
     }
 
     #[test]

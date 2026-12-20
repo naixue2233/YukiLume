@@ -696,6 +696,23 @@ impl Atlas {
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
         self.poll_alert(cx);
+        if !self.headless {
+            let enabled = self.prefs.auto_check_updates;
+            if self.updater.poll(enabled, self.last_tick) {
+                cx.notify();
+            }
+            let ready = !self.hidden
+                && !self.quitting
+                && self.panel.is_none()
+                && self.settings_confirm.is_none()
+                && !self.picker.active()
+                && self.studio.popup.is_none()
+                && w.is_window_active()
+                && tray::shown(w);
+            if self.updater.take_prompt(enabled, ready) {
+                self.command(Cmd::ShowUpdate, w, cx);
+            }
+        }
         if !self.headless
             && self
                 .studio
@@ -1149,6 +1166,27 @@ impl Atlas {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.diagnostics()));
                 self.note("已复制诊断信息");
             }
+            CheckUpdate => {
+                if !self.headless {
+                    self.updater.start(true);
+                }
+            }
+            ShowUpdate if matches!(self.updater.status, update::Status::Available(_)) => {
+                self.panel = Some(Panel::Update);
+                if !self.headless {
+                    self.updater.mark_shown();
+                }
+            }
+            OpenRelease | UpdateNow => {
+                self.updater.browser_failed = prefs::open_url(&self.updater.status.url()).is_err();
+                if cmd == UpdateNow && !self.updater.browser_failed {
+                    self.panel = None;
+                }
+            }
+            CopyRelease => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.updater.status.url()));
+                self.note("已复制发布页链接");
+            }
             OpenLink(link) => {
                 if let Err(e) = prefs::open_url(link.url()) {
                     self.note(e);
@@ -1191,6 +1229,9 @@ impl Atlas {
                 self.rebuild();
             }
             Close => {
+                if self.panel == Some(Panel::Update) && !self.headless {
+                    self.updater.mark_shown();
+                }
                 if self.panel.is_some() {
                     self.panel = if self.panel == Some(Panel::Confirm) {
                         Some(Panel::Clean)
