@@ -8,13 +8,17 @@ YukiLume（原 RAM Atlas）是一款用 Rust 和 GPUI Kit 编写的 Windows 内�
 
 ![YukiLume 历史回放，可拖选区间、比较进程和检查持续增长](docs/images/history.png)
 
-### 开发版的更新与安装
+### 0.4.1 正式版
+
+[安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-setup-x64.exe) · [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-win-x64.zip) · [独立 EXE](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume.exe) · [SHA-256 校验](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/SHA256SUMS.txt)
+
+- [定时清理](#定时清理)会记住清理项目、间隔和上次结果，重启后自动恢复倒计时。错过的清理不会补跑。首次使用默认关闭。
 
 - 「设置 → 设置与关于 → 软件更新」支持手动检测和关闭启动检查。默认启动 12 秒后在后台请求 GitHub 正式版信息，不上传内存、进程或配置数据。仅发现新版才弹窗。点击「立即更新」在浏览器打开发布页，「稍后再说」会让同一版本静默 24 小时。
 - 安装版按当前用户安装。升级前请从托盘退出旧程序。已开启登录启动时，新版本会将可识别的旧入口合并到现有的 `RAM Atlas` 登记项，保留托盘或显示窗口的选择。未启用时不会新建自启项。
 - 在 Windows x64 安装仓库指定的 Rust 工具链和 Inno Setup 后，运行 `.\scripts\package.ps1`。详见[实现、打包与验证](docs/updates-and-installer.md)。
 
-### 0.4.0 正式版
+### 0.4.0 新增的历史回放与内存预警
 
 - 在进程或内存概览页点击时钟，回看最近 2、5、15 分钟、1 小时或 24 小时。滚轮缩放，拖选区间后点击「对比区间进程」。进入对比会暂停采样并关闭定时清理，返回实时后需手动重新开启定时清理。
 - 右键进程可关注置顶、复制 PID 或整行、查看详情。实时进程还可以定位文件、打开属性。关注列表按程序名保存，预警按所有同名进程的工作集之和计算。
@@ -31,10 +35,10 @@ YukiLume（原 RAM Atlas）是一款用 Rust 和 GPUI Kit 编写的 Windows 内�
 
 ## 快速开始
 
-下载 [YukiLume 0.4.0 Windows x64 压缩包](https://github.com/naixue2233/YukiLume/releases/download/v0.4.0/YukiLume-0.4.0-win-x64.zip)，解压后双击 `YukiLume.exe`。也可以在 [Releases](https://github.com/naixue2233/YukiLume/releases) 单独下载程序和 SHA-256 校验文件。
-
-从 RAM Atlas 升级时，请先从托盘退出旧版。YukiLume 沿用原有配置目录、登录启动项名称和 `.ratlas` 快照格式。0.4.0 用户更换程序路径后，可在「设置 → 启动与后台」更新自启路径。新版会先尝试自动迁移。
-
+- 日常使用可下载 [Windows x64 安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-setup-x64.exe)，按向导为当前用户安装。升级前请从托盘退出旧程序。
+- 也可以下载 [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-win-x64.zip)，解压到固定目录后运行 `YukiLume.exe`。请避免从压缩包临时目录运行，以免登录启动路径失效。
+- 从 RAM Atlas 或 0.4.0 升级时，原有配置目录和 `.ratlas` 快照格式继续兼容。新版启动时会尝试迁移可识别的旧自启项。旧版没有保存定时清理计划，需要重新设置一次。
+- 当前版本未签名。可下载 [SHA-256 校验文件](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/SHA256SUMS.txt) 核对下载内容。
 - **日常监控**可直接使用普通权限。默认启动页为「进程」，可在「设置 → 启动与后台 → 启动页面」改为任意视图；「内存概览」展示最近两分钟走势，也可将窗口切换为迷你模式并置顶。点击标题栏的托盘按钮会直接收起窗口；点击关闭按钮或按 `Alt+F4` 时默认询问「收起到托盘」还是「直接退出」，并可勾选「记住我的选择，下次不再询问」；之后可在「设置 → 启动与后台 → 关闭窗口时」改为每次询问、始终隐藏或始终退出。
 - **完整物理页扫描和系统清理**通常需要管理员权限。可在「设置 → 权限与扫描」查看当前权限，点击「以管理员身份重新启动…」通过 Windows 授权窗口提权（程序不会自动提权），或退出后右键选择「以管理员身份运行」。
 - **设置**集中在左下角「设置」：包含外观与显示、启动与后台、数据与采样、快捷键、权限与扫描、设置与关于六个分类，支持搜索、`Ctrl+F` 与 `Esc`；改动会自动保存到 `%LOCALAPPDATA%\RAM Atlas\settings.json`（可用 `ATLAS_CONFIG_DIR` 指定其他目录），重启后保留（定时清理状态单独保存在 `auto-clean.json`，开机启动由 HKCU Run 管理）。详见[设置](#设置)。
@@ -70,7 +74,7 @@ YukiLume（原 RAM Atlas）是一款用 Rust 和 GPUI Kit 编写的 Windows 内�
 登录启动、托盘行为与后台采样。
 
 - **登录 Windows 时启动**默认关闭。提供「启动到托盘」和「显示主窗口」两种方式。在当前账户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中登记 `RAM Atlas`，兼容 0.3.3 的托盘启动项。选择「关闭」可移除本程序的启动项。不会自动申请管理员权限。
-- **移动或升级程序**后，开发版会自动迁移已确认的旧版本或已失效的标准路径。如果启动项仍指向旧路径，设置页会显示该路径。点击「改用当前路径」保留原启动方式，也可以选择「移除启动项」。无法识别的同名命令会保留。打开设置和切回设置窗口时会重新读取登记状态。
+- **移动或升级程序**后，0.4.1 起会自动迁移已确认的旧版本或已失效的标准路径。如果启动项仍指向旧路径，设置页会显示该路径。点击「改用当前路径」保留原启动方式，也可以选择「移除启动项」。无法识别的同名命令会保留。打开设置和切回设置窗口时会重新读取登记状态。
 - **排查未启动**时，点击「Windows 启动应用」检查系统是否允许启动项 RAM Atlas 启动。应用只显示登记状态，不修改 Windows 中的禁用选择。Windows 可能延迟启动。已登记自启时，同一登录会话中相同路径、配置目录和权限级别的程序会复用已有实例，再次双击程序可显示主窗口。
 - **启动页面**默认是「进程」，可选八个视图。更改在下次启动时生效。托盘启动会在后台采样，等到首次打开窗口再自动执行启动页面需要的物理页或文件扫描。
 
