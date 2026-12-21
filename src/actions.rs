@@ -746,13 +746,19 @@ impl Atlas {
         {
             self.show_main(w, cx);
         }
-        if self.live.is_none()
+        let processes_visible = self.live.is_none()
             && self.view == View::Processes
             && !self.settings_open
             && !self.hidden
-            && tray::shown(w)
-        {
+            && tray::shown(w);
+        if processes_visible {
             self.app_icons.update(&self.snap.system, w, cx);
+        }
+        if !self.headless {
+            let active = processes_visible
+                && !self.studio.history
+                && (!shell::compact(w.viewport_size()) || self.panel == Some(Panel::ThreadAlert));
+            self.thread_watch.update(active, self.last_tick, cx);
         }
         let commands = self.tray.as_ref().map(Tray::take).unwrap_or_default();
         for action in commands {
@@ -1185,6 +1191,9 @@ impl Atlas {
                 if !self.headless {
                     self.updater.mark_shown();
                 }
+            }
+            ShowThreadAlert if self.has_thread_alerts() => {
+                self.panel = Some(Panel::ThreadAlert);
             }
             OpenRelease | UpdateNow => {
                 self.updater.browser_failed = prefs::open_url(&self.updater.status.url()).is_err();

@@ -8,12 +8,19 @@ YukiLume（原 RAM Atlas）是一款用 Rust 和 GPUI Kit 编写的 Windows 内�
 
 ![YukiLume 历史回放，可拖选区间、比较进程和检查持续增长](docs/images/history.png)
 
-### 0.4.1 正式版
+### 0.4.2 正式版 · 无响应窗口线程提示
 
-[安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-setup-x64.exe) · [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-win-x64.zip) · [独立 EXE](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume.exe) · [SHA-256 校验](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/SHA256SUMS.txt)
+[安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/YukiLume-0.4.2-setup-x64.exe) · [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/YukiLume-0.4.2-win-x64.zip) · [独立 EXE](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/YukiLume.exe) · [SHA-256 校验](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/SHA256SUMS.txt)
+
+当 Windows 判定某个可见窗口无响应时，进程页的「进程名」旁会出现黄色三角形。点击即可查看窗口标题、进程名、PID 和线程 ID。能读取到线程名称时也会一并显示。点击图标不会改变表格排序。
+
+同一线程的多个无响应窗口只列一次。实时进程页约每两秒检测一次，即使暂停内存采样，弹窗也会继续更新。相关窗口全部恢复响应或关闭后，图标自动消失。扫描失败时，最近一次结果最多保留八秒。
+
+此功能只检测可见窗口的消息处理状态，不覆盖无窗口的后台线程。历史回放和离线快照中不显示实时告警。
+
+### 0.4.1 新增的更新提醒与定时清理恢复
 
 - [定时清理](#定时清理)会记住清理项目、间隔和上次结果，重启后自动恢复倒计时。错过的清理不会补跑。首次使用默认关闭。
-
 - 「设置 → 设置与关于 → 软件更新」支持手动检测和关闭启动检查。默认启动 12 秒后在后台请求 GitHub 正式版信息，不上传内存、进程或配置数据。仅发现新版才弹窗。点击「立即更新」在浏览器打开发布页，「稍后再说」会让同一版本静默 24 小时。
 - 安装版按当前用户安装。升级前请从托盘退出旧程序。已开启登录启动时，新版本会将可识别的旧入口合并到现有的 `RAM Atlas` 登记项，保留托盘或显示窗口的选择。未启用时不会新建自启项。
 - 在 Windows x64 安装仓库指定的 Rust 工具链和 Inno Setup 后，运行 `.\scripts\package.ps1`。详见[实现、打包与验证](docs/updates-and-installer.md)。
@@ -35,10 +42,10 @@ YukiLume（原 RAM Atlas）是一款用 Rust 和 GPUI Kit 编写的 Windows 内�
 
 ## 快速开始
 
-- 日常使用可下载 [Windows x64 安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-setup-x64.exe)，按向导为当前用户安装。升级前请从托盘退出旧程序。
-- 也可以下载 [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/YukiLume-0.4.1-win-x64.zip)，解压到固定目录后运行 `YukiLume.exe`。请避免从压缩包临时目录运行，以免登录启动路径失效。
+- 日常使用可下载 [Windows x64 安装版](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/YukiLume-0.4.2-setup-x64.exe)，按向导为当前用户安装。升级前请从托盘退出旧程序。
+- 也可以下载 [便携版 ZIP](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/YukiLume-0.4.2-win-x64.zip)，解压到固定目录后运行 `YukiLume.exe`。请避免从压缩包临时目录运行，以免登录启动路径失效。
 - 从 RAM Atlas 或 0.4.0 升级时，原有配置目录和 `.ratlas` 快照格式继续兼容。新版启动时会尝试迁移可识别的旧自启项。旧版没有保存定时清理计划，需要重新设置一次。
-- 当前版本未签名。可下载 [SHA-256 校验文件](https://github.com/naixue2233/YukiLume/releases/download/v0.4.1/SHA256SUMS.txt) 核对下载内容。
+- 当前版本未签名。可下载 [SHA-256 校验文件](https://github.com/naixue2233/YukiLume/releases/download/v0.4.2/SHA256SUMS.txt) 核对下载内容。
 - **日常监控**可直接使用普通权限。默认启动页为「进程」，可在「设置 → 启动与后台 → 启动页面」改为任意视图；「内存概览」展示最近两分钟走势，也可将窗口切换为迷你模式并置顶。点击标题栏的托盘按钮会直接收起窗口；点击关闭按钮或按 `Alt+F4` 时默认询问「收起到托盘」还是「直接退出」，并可勾选「记住我的选择，下次不再询问」；之后可在「设置 → 启动与后台 → 关闭窗口时」改为每次询问、始终隐藏或始终退出。
 - **完整物理页扫描和系统清理**通常需要管理员权限。可在「设置 → 权限与扫描」查看当前权限，点击「以管理员身份重新启动…」通过 Windows 授权窗口提权（程序不会自动提权），或退出后右键选择「以管理员身份运行」。
 - **设置**集中在左下角「设置」：包含外观与显示、启动与后台、数据与采样、快捷键、权限与扫描、设置与关于六个分类，支持搜索、`Ctrl+F` 与 `Esc`；改动会自动保存到 `%LOCALAPPDATA%\RAM Atlas\settings.json`（可用 `ATLAS_CONFIG_DIR` 指定其他目录），重启后保留（定时清理状态单独保存在 `auto-clean.json`，开机启动由 HKCU Run 管理）。详见[设置](#设置)。

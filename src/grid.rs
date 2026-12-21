@@ -1,7 +1,7 @@
 //! A shared scrolling plane keeps numeric headings aligned with the cells.
 //! Only the visible rows are materialized. Live process icons are loaded off-thread.
 //! Unavailable and offline entries use a glyph.
-use super::Atlas;
+use super::{Atlas, Cmd};
 use crate::accent;
 use crate::model::{Cell, View, font_px, font_scale, number};
 use gpui_kit::{
@@ -29,6 +29,7 @@ struct Colors {
     header: Rgba,
     increase: Rgba,
     decrease: Rgba,
+    warn: Rgba,
 }
 
 impl Colors {
@@ -46,6 +47,7 @@ impl Colors {
             header: pick(0x2d2d2d, 0xfafafa),
             increase: pick(0xffaa87, 0xa33914),
             decrease: pick(0x6ad7aa, 0x00764b),
+            warn: pick(0xffd34e, 0xb37b00),
         }
     }
 
@@ -192,6 +194,30 @@ impl Atlas {
                     d.child(symbol(arrow, colors.accent, 10.))
                 })
                 .child(label)
+                .when(i == 0 && self.has_thread_alerts(), |d| {
+                    d.child(
+                        div()
+                            .id("thread-alert-warning")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(colors.warn.opacity(0.15)))
+                            .tooltip(|w, cx| Tooltip::new("查看无响应的窗口线程").build(w, cx))
+                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|atlas, _, w, cx| {
+                                cx.stop_propagation();
+                                atlas.command(Cmd::ShowThreadAlert, w, cx);
+                            }))
+                            .child(symbol("\u{e7ba}", colors.warn, 16.)),
+                    )
+                })
                 .when(sorted && left, |d| {
                     d.child(symbol(arrow, colors.accent, 10.))
                 })

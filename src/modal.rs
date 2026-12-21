@@ -341,6 +341,79 @@ impl Atlas {
         body
     }
 
+    fn thread_alert_body(&self) -> Div {
+        let p = colors(self.dark);
+        let line = |value: String, color| {
+            div()
+                .min_w_0()
+                .text_size(model::font_px(13.))
+                .line_height(model::font_px(20.))
+                .text_color(color)
+                .child(value)
+        };
+        let Some(alerts) = self.thread_watch.alerts(Instant::now()) else {
+            return line("暂时无法确认窗口响应状态，检测稍后会重试。".into(), p.warn);
+        };
+        if alerts.is_empty() {
+            return row()
+                .gap(px(8.))
+                .child(icon("\u{e73e}", 15.).text_color(p.good))
+                .child(line("相关窗口已恢复响应或关闭。".into(), p.ink));
+        }
+        let mut body = column().flex_none().gap(px(10.)).child(line(
+            format!(
+                "Windows 检测到 {} 个窗口线程未及时处理消息。它们可能正在等待资源或执行耗时任务。",
+                alerts.len()
+            ),
+            p.muted,
+        ));
+        for alert in alerts {
+            let mut details = column()
+                .gap(px(6.))
+                .flex_none()
+                .w_full()
+                .bg(p.body)
+                .rounded(px(6.))
+                .p(px(12.))
+                .child(
+                    row()
+                        .gap(px(12.))
+                        .child(
+                            bold(
+                                alert
+                                    .process_name
+                                    .clone()
+                                    .unwrap_or_else(|| "进程名称不可用".into()),
+                                14.,
+                                p.ink,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .child(
+                            text(format!("PID {}", alert.process_id), 12.5, p.muted).flex_none(),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(px(12.))
+                        .child(
+                            bold(format!("线程 ID  {}", alert.thread_id), 13., p.warn).flex_none(),
+                        )
+                        .when_some(alert.thread_name.as_ref(), |d, name| {
+                            d.child(text(name.clone(), 13., p.ink).min_w_0().truncate())
+                        }),
+                );
+            if !alert.window_title.is_empty() {
+                details = details
+                    .child(line(format!("窗口  {}", alert.window_title), p.muted).truncate());
+            }
+            body = body.child(details);
+        }
+        body
+    }
+
     pub(super) fn dialog(&self, panel: Panel, s: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let p = colors(self.dark);
         let dialog_width = (s.width - px(36.)).min(px(510.));
@@ -368,6 +441,7 @@ impl Atlas {
                 ),
             ),
             Panel::Update => ("发现新版本", self.update_body(cx)),
+            Panel::ThreadAlert => ("窗口线程状态", self.thread_alert_body()),
             Panel::Close => ("关闭 YukiLume", self.close_body(cx)),
         };
         let mut footer = row()

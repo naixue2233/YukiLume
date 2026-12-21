@@ -28,6 +28,7 @@ mod shell;
 mod snapshot;
 mod studio;
 mod swatches;
+mod thread_alert;
 mod timeline;
 mod timer;
 mod tray;
@@ -64,6 +65,7 @@ enum Panel {
     Report,
     Font,
     Update,
+    ThreadAlert,
     Close,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -105,6 +107,7 @@ enum Cmd {
     CopyDiagnostics,
     CheckUpdate,
     ShowUpdate,
+    ShowThreadAlert,
     UpdateNow,
     OpenRelease,
     CopyRelease,
@@ -178,6 +181,7 @@ struct Atlas {
     hidden: bool,
     close_remember: bool,
     updater: update::State,
+    thread_watch: thread_alert::Watch,
     notifications: bool,
     hide_notice_shown: bool,
     quitting: bool,
@@ -396,6 +400,7 @@ impl Atlas {
             login_instance,
             close_remember: false,
             updater: update::State::default(),
+            thread_watch: Default::default(),
             notifications,
             hide_notice_shown: false,
             quitting: false,

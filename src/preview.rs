@@ -1044,6 +1044,98 @@ pub fn capture(handle: AnyWindowHandle, entity: Entity<Atlas>, dims: Size<Pixels
             });
         }
         cx.update(|cx| {
+            handle.update(cx, |_, w, cx| {
+                w.resize(size(px(1260.), px(802.)));
+                entity.update(cx, |a, cx| {
+                    a.command(Cmd::Close, w, cx);
+                    a.command(Cmd::Theme, w, cx);
+                    a.command(Cmd::Nav(View::Processes), w, cx);
+                    a.paused = true;
+                    if a.base.is_none() {
+                        a.command(Cmd::Base, w, cx);
+                    }
+                    a.collapsed = true;
+                    a.prefs.sidebar_collapsed = true;
+                    a.sidebar_motion = None;
+                    a.thread_watch.record(Instant::now(), vec![
+                        thread_alert::Alert {
+                            process_id: 3024,
+                            process_name: Some("Studio.exe".into()),
+                            thread_id: 8276,
+                            thread_name: Some("UI Message Loop".into()),
+                            window_title: "Studio · 项目预览".into(),
+                        },
+                        thread_alert::Alert {
+                            process_id: 4272,
+                            process_name: Some("Editor.exe".into()),
+                            thread_id: 4608,
+                            thread_name: None,
+                            window_title: "Editor · 文档编辑".into(),
+                        },
+                    ]);
+                    cx.notify();
+                });
+                w.draw(cx).clear(cx);
+            }).unwrap();
+        });
+        for name in [
+            "thread-warning-compact",
+            "thread-warning",
+            "thread-alert",
+            "thread-recovered",
+            "thread-clear",
+        ] {
+            cx.background_executor().timer(Duration::from_millis(420)).await;
+            cx.update(|cx| {
+                handle.update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().unwrap();
+                    image.save(dir.join(format!("{name}.png"))).unwrap();
+                    if name.starts_with("thread-warning") {
+                        let compact = name == "thread-warning-compact";
+                        assert_eq!(entity.read(cx).collapsed, compact);
+                        assert_eq!(entity.read(cx).base.is_some(), compact);
+                        let sort = entity.read(cx).sort;
+                        let (x, y) = if compact { (148., 307.) } else { (273., 264.) };
+                        click(w, cx, x, y);
+                        let app = entity.read(cx);
+                        assert_eq!(app.panel, Some(Panel::ThreadAlert));
+                        assert_eq!(app.sort, sort, "warning click must not sort the table");
+                        if compact {
+                            entity.update(cx, |a, cx| {
+                                a.command(Cmd::Close, w, cx);
+                                if a.base.is_some() {
+                                    a.command(Cmd::Base, w, cx);
+                                }
+                                a.collapsed = false;
+                                a.prefs.sidebar_collapsed = false;
+                                a.sidebar_motion = None;
+                                a.groups.open.clear();
+                                a.prefs.studio.watches.clear();
+                                a.command(Cmd::Nav(View::Processes), w, cx);
+                                a.reorder();
+                            });
+                        }
+                    } else if name == "thread-alert" {
+                        entity.update(cx, |a, cx| {
+                            a.thread_watch.record(Instant::now(), vec![]);
+                            assert!(!a.has_thread_alerts());
+                            cx.notify();
+                        });
+                    } else if name == "thread-recovered" {
+                        entity.update(cx, |a, cx| {
+                            a.command(Cmd::Close, w, cx);
+                            a.command(Cmd::ShowThreadAlert, w, cx);
+                            assert!(a.panel.is_none());
+                        });
+                    } else {
+                        entity.update(cx, |a, cx| a.command(Cmd::Theme, w, cx));
+                    }
+                    w.draw(cx).clear(cx);
+                }).unwrap();
+            });
+        }
+        cx.update(|cx| {
             cx.quit();
         });
     })
